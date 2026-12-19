@@ -2,11 +2,10 @@
 
 mod rules;
 mod syntax;
+mod trivia;
 
-use std::collections::HashSet;
-
-use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode, TextRange};
-use rowan::{GreenNodeData, Language};
+use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange};
+use trivia::Trivia;
 
 /// A check the linter runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,6 +66,9 @@ impl Diagnostic {
 }
 
 /// Runs every rule over a parsed shader. Diagnostics are sorted by position.
+///
+/// A `// gdshine-ignore` comment suppresses diagnostics on the next line, or on its own line when it follows code.
+/// `// gdshine-ignore: rule-a, rule-b` suppresses only those rules.
 #[must_use]
 pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 	let mut diagnostics = Vec::new();
@@ -90,32 +92,12 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 		}
 	}
 
-	let mut directive_words = HashSet::new();
-	collect_directive_words(root.green(), &mut directive_words);
-	unused_variables.finish(&directive_words, &mut diagnostics);
+	let trivia = Trivia::scan(root.green());
+	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
 
+	diagnostics.retain(|diagnostic| !trivia.is_suppressed(diagnostic));
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
 	diagnostics
-}
-
-/// Collects the identifiers in the tree's preprocessor directives, walking the green tree to avoid allocating.
-fn collect_directive_words(node: &GreenNodeData, directive_words: &mut HashSet<String>) {
-	let directive_kind = GodotShaderLanguage::kind_to_raw(SyntaxKind::PreprocessorDirective);
-	for child in node.children() {
-		match child {
-			rowan::NodeOrToken::Node(child_node) => collect_directive_words(child_node, directive_words),
-			rowan::NodeOrToken::Token(token) if token.kind() == directive_kind => {
-				directive_words.extend(words(token.text()).map(str::to_owned));
-			}
-			rowan::NodeOrToken::Token(_) => {}
-		}
-	}
-}
-
-/// The identifiers in a piece of text.
-fn words(text: &str) -> impl Iterator<Item = &str> {
-	text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-		.filter(|word| !word.is_empty())
 }
 
 #[cfg(test)]

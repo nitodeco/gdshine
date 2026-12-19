@@ -30,7 +30,15 @@ Pass files or directories to work on those instead. Directories are searched rec
 | `unreachable-code` | Statements after `return`, `discard`, `break` or `continue` |
 | `unused-variable` | Local variables that are never used; names starting with `_` are allowed |
 
-Rules only run on shaders without syntax errors.
+Rules only run on shaders without syntax errors. To silence a rule for one line, put a comment above it or at its end:
+
+```glsl
+// gdshine-ignore: unused-variable
+float debug_value = 0.0;
+float ratio = 1.0 / 0.0; // gdshine-ignore
+```
+
+`gdshine-ignore` without rule names silences every rule.
 
 ## Formatting
 

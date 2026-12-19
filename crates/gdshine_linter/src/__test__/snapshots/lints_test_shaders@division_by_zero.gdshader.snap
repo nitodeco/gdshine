@@ -1,0 +1,9 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/division_by_zero.gdshader
+---
+6: division-by-zero division by zero: `0.0`
+7: division-by-zero division by zero: `0`
+8: division-by-zero division by zero: `(-0.0)`
+9: division-by-zero division by zero: `0.`

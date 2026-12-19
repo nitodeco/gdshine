@@ -1,0 +1,14 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/invalid_math_argument.gdshader
+---
+4: invalid-math-argument `sqrt` of a negative number is undefined: `-1.0`
+5: invalid-math-argument `log` of a number that isn't positive is undefined: `0.0`
+6: invalid-math-argument `inversesqrt` of a number that isn't positive is undefined: `0.0`
+7: invalid-math-argument `pow` with a negative base is undefined: `-2.0`
+8: invalid-math-argument `acos` of a number outside -1 to 1 is undefined: `1.5`
+9: invalid-math-argument `asin` of a number outside -1 to 1 is undefined: `-2.0`
+10: invalid-math-argument `log2` of a number that isn't positive is undefined: `-4.0`
+11: invalid-math-argument `acosh` of a number below 1 is undefined: `0.5`
+12: invalid-math-argument `atanh` of a number outside -1 to 1 exclusive is undefined: `1.0`

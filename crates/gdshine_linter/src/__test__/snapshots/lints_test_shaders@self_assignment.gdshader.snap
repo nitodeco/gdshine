@@ -1,0 +1,7 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/self_assignment.gdshader
+---
+5: self-assignment `position` is assigned to itself: `position = position`
+6: self-assignment `position.xy` is assigned to itself: `position.xy = position.xy`

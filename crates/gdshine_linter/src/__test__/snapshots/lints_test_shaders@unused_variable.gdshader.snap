@@ -1,0 +1,8 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/unused_variable.gdshader
+---
+8: unused-variable `unused` is never used: `unused`
+15: unused-variable `inner` is never used: `inner`
+18: unused-variable `scoped` is never used: `scoped`

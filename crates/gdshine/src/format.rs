@@ -6,7 +6,7 @@ use clap::Args;
 use gdshine_formatter::FormatError;
 use rayon::prelude::*;
 
-use crate::diagnostics::{plural, render_syntax_errors};
+use crate::diagnostics::{Problem, plural, render_problems};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 
 #[derive(Args)]
@@ -27,7 +27,7 @@ enum FormatOutcome {
 
 pub fn run(arguments: &FormatArgs) -> ExitCode {
 	let shader_files = match files::discover(&arguments.paths) {
-		Ok(shader_files) => shader_files,
+		Ok(workspace) => workspace.files,
 		Err(message) => {
 			anstream::eprintln!("error: {message}");
 			return ExitCode::from(EXIT_CODE_ERROR);
@@ -103,7 +103,9 @@ fn format_file(path: &PathBuf, is_check_only: bool) -> FormatOutcome {
 				Err(error) => FormatOutcome::Failed(format!("error: could not write {}: {error}\n\n", path.display())),
 			}
 		}
-		Err(FormatError::Syntax(errors)) => FormatOutcome::Failed(render_syntax_errors(path, &source, &errors)),
+		Err(FormatError::Syntax(errors)) => {
+			FormatOutcome::Failed(render_problems(path, &source, errors.iter().map(Problem::from)))
+		}
 		Err(FormatError::ChangedMeaning) => FormatOutcome::Failed(format!(
 			"error: formatting {} would change its meaning, so it was left alone. This is a bug in gdshine.\n\n",
 			path.display()

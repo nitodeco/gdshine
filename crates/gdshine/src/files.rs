@@ -2,10 +2,16 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{self, Config};
 
+/// The configuration and the shader files to work on.
+pub struct Workspace {
+	pub config: Config,
+	pub files: Vec<PathBuf>,
+}
+
 /// Loads the configuration and finds the shader files under `paths`, or under the current directory if there are none.
 /// Explicitly named files are used whatever their extension; directories are searched for files with the configured
 /// extensions, skipping hidden and ignored files.
-pub fn discover(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+pub fn discover(paths: &[PathBuf]) -> Result<Workspace, String> {
 	let current_directory = std::env::current_dir().map_err(|error| error.to_string())?;
 	let config = config::load(&current_directory).map_err(|error| error.to_string())?;
 
@@ -39,7 +45,7 @@ pub fn discover(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 	files.sort();
 	files.dedup();
 
-	Ok(files)
+	Ok(Workspace { config, files })
 }
 
 fn has_shader_extension(path: &Path, config: &Config) -> bool {

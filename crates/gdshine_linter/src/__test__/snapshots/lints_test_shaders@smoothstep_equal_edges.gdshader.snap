@@ -1,0 +1,7 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/smoothstep_equal_edges.gdshader
+---
+6: smoothstep-equal-edges `smoothstep` with equal edges is undefined: `smoothstep(edge, edge, UV.x)`
+7: smoothstep-equal-edges `smoothstep` with equal edges is undefined: `smoothstep(0.3, 0.3, UV.y)`

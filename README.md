@@ -5,19 +5,32 @@
 gdshine checks and formats Godot shader files (`.gdshader`, `.gdshaderinc`) from the command line. It's a single small binary written in Rust and doesn't need Godot installed.
 
 > [!NOTE]
-> gdshine is in early development. Checking reports syntax errors; semantic checks and lint rules are planned.
+> gdshine is in early development. Expect new rules and changes to the formatting style.
 
 ## Usage
 
 ```bash
-gdshine check              # report syntax errors in every shader under the current directory
+gdshine check              # report syntax errors and lint problems in every shader under the current directory
 gdshine format             # format shaders in place
 gdshine format --check     # list shaders that aren't formatted, without changing them
 ```
 
 Pass files or directories to work on those instead. Directories are searched recursively, skipping hidden files and anything in `.gitignore`.
 
-`check` exits with 1 when it finds errors, and `format --check` when a file would change. Both exit with 2 when gdshine itself can't run.
+`check` exits with 1 when it finds problems, and `format --check` when a file would change. Both exit with 2 when gdshine itself can't run.
+
+## Lint rules
+
+| Rule | Finds |
+| --- | --- |
+| `division-by-zero` | Division or remainder by a constant zero |
+| `invalid-math-argument` | Constant arguments outside a function's domain, such as `sqrt(-1.0)` or `log(0.0)` |
+| `self-assignment` | A variable assigned to itself, such as `color = color` |
+| `smoothstep-equal-edges` | `smoothstep` with equal edges, which is undefined |
+| `unreachable-code` | Statements after `return`, `discard`, `break` or `continue` |
+| `unused-variable` | Local variables that are never used; names starting with `_` are allowed |
+
+Rules only run on shaders without syntax errors.
 
 ## Formatting
 
@@ -32,11 +45,15 @@ gdshine reads `gdshine.toml` from the current directory or the nearest parent di
 ```toml
 # File extensions to treat as shaders. Defaults to ["gdshader", "gdshaderinc"].
 extensions = ["gdshader", "gdshaderinc"]
+
+[lint]
+# Rules to skip.
+ignore = ["unused-variable"]
 ```
 
 ## Performance
 
-On an Apple M1 Pro, gdshine checks 600 shaders (51,800 lines) in about 25 ms and verifies their formatting in about 31 ms, using under 8 MB of memory. The release binary is about 1.7 MB.
+On an Apple M1 Pro, gdshine checks and lints 600 shaders (51,800 lines) in about 38 ms and verifies their formatting in about 31 ms, using under 8 MB of memory. The release binary is about 1.7 MB.
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 

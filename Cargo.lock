@@ -224,6 +224,7 @@ dependencies = [
  "anstream",
  "clap",
  "gdshine_formatter",
+ "gdshine_linter",
  "gdshine_syntax",
  "ignore",
  "rayon",
@@ -233,6 +234,15 @@ dependencies = [
 
 [[package]]
 name = "gdshine_formatter"
+version = "0.0.0"
+dependencies = [
+ "gdshine_syntax",
+ "insta",
+ "rowan",
+]
+
+[[package]]
+name = "gdshine_linter"
 version = "0.0.0"
 dependencies = [
  "gdshine_syntax",

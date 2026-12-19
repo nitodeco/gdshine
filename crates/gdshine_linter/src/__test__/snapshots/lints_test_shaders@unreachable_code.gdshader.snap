@@ -1,0 +1,8 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/unreachable_code.gdshader
+---
+5: unreachable-code unreachable code: `height *= 2.0;`
+12: unreachable-code unreachable code: `break;`
+30: unreachable-code unreachable code: `ALPHA = 0.5;`

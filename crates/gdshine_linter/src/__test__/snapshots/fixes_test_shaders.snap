@@ -1,0 +1,29 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: fixed_text
+input_file: crates/gdshine_linter/src/__test__/fix/fixable.gdshader
+---
+shader_type spatial;
+
+uniform float strength;
+
+float scaled(float value) {
+	float fractional;
+	float kept = modf(value, fractional);
+	return value;
+}
+
+void fragment() {
+	vec3 color = vec3(scaled(strength));
+	float first = 1.0, second = 2.0;
+	for (int index = 0; index < 2; index++) {
+		continue;
+	}
+	ALBEDO = color; // keep this comment
+	switch (int(strength)) {
+		case 0:
+			break;
+		default:
+			break;
+	}
+}

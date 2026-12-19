@@ -17,6 +17,7 @@ cargo install --locked --git https://github.com/nitodeco/gdshine gdshine
 
 ```bash
 gdshine check              # report errors and lint problems in every shader under the current directory
+gdshine check --fix        # also fix problems that have a safe fix
 gdshine format             # format shaders in place
 gdshine format --check     # list shaders that aren't formatted, without changing them
 gdshine format -           # format standard input to standard output, for editors
@@ -76,6 +77,8 @@ float ratio = 1.0 / 0.0; // gdshine-ignore
 ```
 
 `gdshine-ignore` without rule names silences every rule.
+
+`check --fix` removes unused local variables whose initializers have no side effects, unreachable statements, and statements that assign a variable to itself. It repeats until nothing more can be fixed, then reports what's left.
 
 ## Formatting
 

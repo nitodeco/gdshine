@@ -15,15 +15,25 @@ use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 pub struct CheckArgs {
 	/// Files or directories to check. Defaults to the current directory.
 	paths: Vec<PathBuf>,
+
+	/// Fix problems that have a safe fix, such as unused variables and unreachable code, and report the rest.
+	#[arg(long)]
+	fix: bool,
 }
+
+/// How many times fixes are applied to one file. Each round can make more fixes possible, such as a variable that
+/// only an unused variable's initializer used.
+const MAX_FIX_ROUNDS: usize = 8;
 
 enum CheckOutcome {
 	Checked {
 		source: String,
 		syntax_errors: Vec<SyntaxError>,
 		diagnostics: Vec<Diagnostic>,
+		fixed_count: usize,
 	},
 	Unreadable(std::io::Error),
+	Unwritable(std::io::Error),
 }
 
 /// Parses a shader and, if it has no syntax errors, checks it with the enabled rules.
@@ -50,6 +60,48 @@ fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOut
 		source,
 		syntax_errors,
 		diagnostics,
+		fixed_count: 0,
+	}
+}
+
+/// Checks a shader, applying safe fixes and checking again until none are left, then writes it back if it changed.
+fn fix_source(path: &Path, original: String, enabled_rules: &[Rule]) -> CheckOutcome {
+	let mut outcome = check_source(path, original.clone(), enabled_rules);
+	let mut fixed_count = 0;
+	for _ in 0..MAX_FIX_ROUNDS {
+		let CheckOutcome::Checked {
+			source, diagnostics, ..
+		} = &outcome
+		else {
+			break;
+		};
+		let Some(fixed) = gdshine_linter::apply_fixes(source, diagnostics) else {
+			break;
+		};
+
+		fixed_count += diagnostics
+			.iter()
+			.filter(|diagnostic| diagnostic.maybe_fix.is_some())
+			.count();
+		outcome = check_source(path, fixed, enabled_rules);
+	}
+
+	match outcome {
+		CheckOutcome::Checked {
+			source,
+			syntax_errors,
+			diagnostics,
+			..
+		} if source != original => match fs::write(path, &source) {
+			Ok(()) => CheckOutcome::Checked {
+				source,
+				syntax_errors,
+				diagnostics,
+				fixed_count,
+			},
+			Err(error) => CheckOutcome::Unwritable(error),
+		},
+		outcome => outcome,
 	}
 }
 
@@ -68,6 +120,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 		.into_par_iter()
 		.map(|path| {
 			let outcome = match fs::read_to_string(&path) {
+				Ok(source) if arguments.fix => fix_source(&path, source, &enabled_rules),
 				Ok(source) => check_source(&path, source, &enabled_rules),
 				Err(error) => CheckOutcome::Unreadable(error),
 			};
@@ -88,6 +141,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 				source,
 				syntax_errors,
 				diagnostics,
+				..
 			} => {
 				failing_file_count += 1;
 				problem_count += syntax_errors.len() + diagnostics.len();
@@ -102,7 +156,23 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 				problem_count += 1;
 				anstream::println!("error: could not read {}: {error}\n", path.display());
 			}
+			CheckOutcome::Unwritable(error) => {
+				failing_file_count += 1;
+				problem_count += 1;
+				anstream::println!("error: could not write {}: {error}\n", path.display());
+			}
 		}
+	}
+
+	let fixed_count: usize = outcomes
+		.iter()
+		.map(|(_, outcome)| match outcome {
+			CheckOutcome::Checked { fixed_count, .. } => *fixed_count,
+			_ => 0,
+		})
+		.sum();
+	if fixed_count > 0 {
+		anstream::println!("Fixed {fixed_count} {}.", plural(fixed_count, "problem", "problems"));
 	}
 
 	let file_count = outcomes.len();

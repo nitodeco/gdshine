@@ -1,5 +1,6 @@
 use gdshine_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::fix::remove_statements;
 use crate::syntax::{is_same_expression, operands, operator};
 use crate::{Diagnostic, Rule};
 
@@ -13,11 +14,18 @@ pub(crate) fn check(binary: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 	};
 
 	if has_no_side_effects(&value) && !is_built_in(&target) && is_same_expression(&target, &value) {
-		diagnostics.push(Diagnostic::new(
+		let diagnostic = Diagnostic::new(
 			Rule::SelfAssignment,
 			format!("`{}` is assigned to itself", target.text()),
 			binary.text_range(),
-		));
+		);
+		let maybe_statement = binary
+			.parent()
+			.filter(|statement| statement.kind() == SyntaxKind::ExprStmt);
+		diagnostics.push(match maybe_statement {
+			Some(statement) => diagnostic.with_fix(remove_statements(&statement, &statement)),
+			None => diagnostic,
+		});
 	}
 }
 

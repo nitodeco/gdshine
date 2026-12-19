@@ -3,7 +3,7 @@ use std::fs;
 
 use gdshine_syntax::parse;
 
-use super::{Rule, lint};
+use super::{Rule, apply_fixes, lint};
 
 fn lint_report(text: &str) -> String {
 	let parsed = parse(text);
@@ -51,4 +51,31 @@ fn rule_names_round_trip() {
 	for rule in Rule::all() {
 		assert_eq!(Rule::from_name(rule.name()), Some(rule));
 	}
+}
+
+/// Applies fixes until none are left, as `gdshine check --fix` does.
+fn fixed(text: &str) -> String {
+	let mut current = text.to_owned();
+	loop {
+		let diagnostics = lint(&parse(&current).syntax());
+		match apply_fixes(&current, &diagnostics) {
+			Some(next) => current = next,
+			None => return current,
+		}
+	}
+}
+
+#[test]
+fn fixes_test_shaders() {
+	insta::with_settings!({
+		snapshot_path => "__test__/snapshots",
+		prepend_module_to_snapshot => false,
+	}, {
+		insta::glob!("__test__/fix/*.gdshader", |path| {
+			let text = fs::read_to_string(path).expect("test shader is readable");
+			let fixed_text = fixed(&text);
+			assert_eq!(parse(&fixed_text).errors(), [], "fixes keep shaders valid");
+			insta::assert_snapshot!(fixed_text);
+		});
+	});
 }

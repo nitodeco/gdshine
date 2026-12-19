@@ -1,10 +1,12 @@
 //! Finds likely bugs in Godot shaders.
 
+mod fix;
 mod rules;
 mod semantic;
 mod syntax;
 mod trivia;
 
+pub use fix::{Fix, apply_fixes};
 pub use gdshine_semantic::preprocessor::{IncludeResolver, NoIncludes};
 use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use trivia::Trivia;
@@ -129,6 +131,8 @@ pub struct Diagnostic {
 	pub rule: Rule,
 	pub message: String,
 	pub range: TextRange,
+	/// An edit that safely resolves the problem, applied by `gdshine check --fix`.
+	pub maybe_fix: Option<Fix>,
 }
 
 impl Diagnostic {
@@ -137,6 +141,14 @@ impl Diagnostic {
 			rule,
 			message: message.into(),
 			range,
+			maybe_fix: None,
+		}
+	}
+
+	pub(crate) fn with_fix(self, fix: Fix) -> Self {
+		Self {
+			maybe_fix: Some(fix),
+			..self
 		}
 	}
 }

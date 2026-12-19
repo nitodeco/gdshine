@@ -65,8 +65,8 @@ fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOut
 }
 
 /// Checks a shader, applying safe fixes and checking again until none are left, then writes it back if it changed.
-fn fix_source(path: &Path, original: String, enabled_rules: &[Rule]) -> CheckOutcome {
-	let mut outcome = check_source(path, original.clone(), enabled_rules);
+fn fix_source(path: &Path, original: &str, enabled_rules: &[Rule]) -> CheckOutcome {
+	let mut outcome = check_source(path, original.to_owned(), enabled_rules);
 	let mut fixed_count = 0;
 	for _ in 0..MAX_FIX_ROUNDS {
 		let CheckOutcome::Checked {
@@ -120,7 +120,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 		.into_par_iter()
 		.map(|path| {
 			let outcome = match fs::read_to_string(&path) {
-				Ok(source) if arguments.fix => fix_source(&path, source, &enabled_rules),
+				Ok(source) if arguments.fix => fix_source(&path, &source, &enabled_rules),
 				Ok(source) => check_source(&path, source, &enabled_rules),
 				Err(error) => CheckOutcome::Unreadable(error),
 			};

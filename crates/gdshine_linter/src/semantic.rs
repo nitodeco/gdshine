@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gdshine_semantic::analysis::{self, Check, Options};
 use gdshine_semantic::preprocessor::{IncludeResolver, Preprocessed, SourceLocation, preprocess_tokens};
-use gdshine_syntax::{SyntaxNode, TextRange, TextSize, Token};
+use gdshine_syntax::{Parse, SyntaxError, TextRange, TextSize, Token};
 
 use crate::{Diagnostic, Rule};
 
@@ -55,22 +55,27 @@ fn place(preprocessed: &Preprocessed, location: &SourceLocation, message: String
 
 /// What [`analyze`] found.
 pub(crate) struct Analysis<'a> {
+	/// The syntax errors of the preprocessed shader, when preprocessing changed it. They replace the errors of the
+	/// shader as written, which may be in code that is never compiled or that only a macro completes.
+	pub(crate) maybe_syntax_errors: Option<Vec<SyntaxError>>,
 	pub(crate) diagnostics: Vec<Diagnostic>,
 	/// The text of the files the shader includes, when they could all be read.
 	pub(crate) maybe_included_texts: Option<Vec<Cow<'a, str>>>,
 }
 
 /// Preprocesses a shader, following its includes with `resolver`, and runs Godot's compile-time checks on the result.
-/// `root` is the parsed `source`, reused when preprocessing changes nothing. `name` identifies the shader to the
+/// `parsed` is the parsed `source`, reused when preprocessing changes nothing. `name` identifies the shader to the
 /// resolver, and `is_include` tells whether it is an include file.
 #[must_use]
 pub(crate) fn analyze<'a>(
-	root: &SyntaxNode,
+	parsed: &Parse,
 	name: &'a str,
 	source: &'a str,
 	resolver: &dyn IncludeResolver,
 	is_include: bool,
 ) -> Analysis<'a> {
+	let root = parsed.syntax();
+	let has_syntax_errors = !parsed.errors().is_empty();
 	let tokens: Vec<Token> = root
 		.tokens()
 		.map(|token| Token {
@@ -87,11 +92,38 @@ pub(crate) fn analyze<'a>(
 
 	let reparsed;
 	let analyzed_root = if preprocessed.is_unchanged {
-		*root
+		if has_syntax_errors {
+			return Analysis {
+				maybe_syntax_errors: None,
+				diagnostics,
+				maybe_included_texts: None,
+			};
+		}
+		root
 	} else {
 		reparsed = gdshine_syntax::parse(&preprocessed.text);
 		if !reparsed.errors().is_empty() {
+			// After a preprocessor error, such as a missing include, code that reads fine as written can turn into
+			// nonsense. The preprocessor error is the one to fix.
+			let is_only_fallout = !has_syntax_errors && !preprocessed.errors.is_empty();
+			let mut syntax_errors: Vec<SyntaxError> = if is_only_fallout {
+				Vec::new()
+			} else {
+				reparsed
+					.errors()
+					.iter()
+					.map(|error| {
+						let output_range = usize::from(error.range.start())..usize::from(error.range.end());
+						let location = preprocessed.source_location(output_range);
+						let (range, message) = place(&preprocessed, &location, error.message.clone());
+						SyntaxError { message, range }
+					})
+					.collect()
+			};
+			syntax_errors.dedup();
+
 			return Analysis {
+				maybe_syntax_errors: Some(syntax_errors),
 				diagnostics,
 				maybe_included_texts: None,
 			};
@@ -117,6 +149,7 @@ pub(crate) fn analyze<'a>(
 		.is_empty()
 		.then(|| preprocessed.files.into_iter().skip(1).map(|file| file.text).collect());
 	Analysis {
+		maybe_syntax_errors: (!preprocessed.is_unchanged).then(Vec::new),
 		diagnostics,
 		maybe_included_texts,
 	}

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use gdshine_linter::{Diagnostic, IncludeResolver, Rule, Source};
+use gdshine_linter::{Diagnostic, IncludeResolver, Report, Rule, Source};
 use gdshine_syntax::SyntaxError;
 
 use crate::diagnostics::{OutputFormat, Problem, plural, render, render_file_error};
@@ -46,7 +46,7 @@ struct CheckContext<'a> {
 	resolver: &'a (dyn IncludeResolver + Sync),
 }
 
-/// Parses a shader and, if it has no syntax errors, checks it with the enabled rules.
+/// Checks a shader with the enabled rules.
 pub fn check_text(
 	name: &str,
 	is_include: bool,
@@ -54,22 +54,17 @@ pub fn check_text(
 	enabled_rules: &[Rule],
 	resolver: &dyn IncludeResolver,
 ) -> (Vec<SyntaxError>, Vec<Diagnostic>) {
-	let parsed = gdshine_syntax::parse(source);
-	let syntax_errors = parsed.errors().to_vec();
-	if !syntax_errors.is_empty() {
-		return (syntax_errors, Vec::new());
-	}
-
-	let shader = Source {
+	let Report {
+		syntax_errors,
+		mut diagnostics,
+	} = gdshine_linter::check(&Source {
 		name,
 		text: source,
 		resolver,
 		is_include,
-	};
-	let diagnostics = gdshine_linter::check(&parsed.syntax(), &shader)
-		.into_iter()
-		.filter(|diagnostic| enabled_rules.contains(&diagnostic.rule))
-		.collect();
+	});
+	diagnostics.retain(|diagnostic| enabled_rules.contains(&diagnostic.rule));
+
 	(syntax_errors, diagnostics)
 }
 

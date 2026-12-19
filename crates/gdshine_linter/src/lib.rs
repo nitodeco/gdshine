@@ -9,7 +9,7 @@ mod trivia;
 pub use fix::{Fix, apply_fixes};
 pub use gdshine_semantic::preprocessor::{IncludeResolver, NoIncludes};
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange};
+use gdshine_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 use trivia::Trivia;
 
 /// A check the linter runs.
@@ -158,7 +158,7 @@ impl Diagnostic {
 	}
 }
 
-/// What [`check`] needs besides the syntax tree to run Godot's compile-time checks.
+/// A shader to check, and what it takes to run Godot's compile-time checks on it.
 pub struct Source<'a> {
 	/// Identifies the shader to the include resolver, such as its canonical path.
 	pub name: &'a str,
@@ -166,6 +166,15 @@ pub struct Source<'a> {
 	pub resolver: &'a dyn IncludeResolver,
 	/// Whether the shader is an include file, which has no `shader_type` of its own.
 	pub is_include: bool,
+}
+
+/// What [`check`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+	/// Why the shader could not be parsed. Its diagnostics are then only those of the preprocessor.
+	pub syntax_errors: Vec<SyntaxError>,
+	/// Sorted by position.
+	pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Runs the lint rules over a parsed shader. Diagnostics are sorted by position.
@@ -180,22 +189,39 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 	diagnostics
 }
 
-/// Runs the lint rules and Godot's compile-time checks over a parsed shader. Diagnostics are sorted by position, and
-/// suppressed like [`lint`]'s.
+/// Parses a shader and runs the lint rules and Godot's compile-time checks over it. Diagnostics are suppressed like
+/// [`lint`]'s.
+///
+/// Syntax errors are those of the shader after preprocessing, so code that is never compiled can hold anything, and
+/// macros can stand for any part of a statement. The lint rules need the shader to parse as written, and are skipped
+/// when it doesn't.
 #[must_use]
-pub fn check(root: &SyntaxNode, source: &Source<'_>) -> Vec<Diagnostic> {
-	let trivia = Trivia::scan(root);
+pub fn check(source: &Source<'_>) -> Report {
+	let parsed = gdshine_syntax::parse(source.text);
+	let root = parsed.syntax();
 	let semantic::Analysis {
+		maybe_syntax_errors,
 		diagnostics: semantic_diagnostics,
 		maybe_included_texts,
-	} = semantic::analyze(root, source.name, source.text, source.resolver, source.is_include);
-	let maybe_included_texts: Option<Vec<&str>> = maybe_included_texts
-		.as_ref()
-		.map(|texts| texts.iter().map(AsRef::as_ref).collect());
-	let mut diagnostics = lint_rules(root, &trivia, maybe_included_texts.as_deref());
+	} = semantic::analyze(&parsed, source.name, source.text, source.resolver, source.is_include);
+	let syntax_errors = maybe_syntax_errors.unwrap_or_else(|| parsed.errors().to_vec());
+
+	let trivia = Trivia::scan(&root);
+	let mut diagnostics = if parsed.errors().is_empty() && syntax_errors.is_empty() {
+		let maybe_included_texts: Option<Vec<&str>> = maybe_included_texts
+			.as_ref()
+			.map(|texts| texts.iter().map(AsRef::as_ref).collect());
+		lint_rules(&root, &trivia, maybe_included_texts.as_deref())
+	} else {
+		Vec::new()
+	};
 	diagnostics.extend(semantic_diagnostics);
-	finish(root, &trivia, &mut diagnostics);
-	diagnostics
+	finish(&root, &trivia, &mut diagnostics);
+
+	Report {
+		syntax_errors,
+		diagnostics,
+	}
 }
 
 fn finish(root: &SyntaxNode, trivia: &Trivia, diagnostics: &mut Vec<Diagnostic>) {

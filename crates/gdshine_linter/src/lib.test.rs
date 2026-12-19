@@ -96,7 +96,8 @@ fn checked_rules(text: &str, resolver: &dyn super::IncludeResolver) -> Vec<Rule>
 		resolver,
 		is_include: false,
 	};
-	super::check(&parse(text).syntax(), &source)
+	super::check(&source)
+		.diagnostics
 		.into_iter()
 		.map(|diagnostic| diagnostic.rule)
 		.collect()
@@ -109,4 +110,60 @@ fn checks_unused_globals_through_includes() {
 
 	assert_eq!(checked_rules(text, &OneInclude(include)), [Rule::UnusedUniform]);
 	assert_eq!(checked_rules(text, &super::NoIncludes), [Rule::PreprocessorError]);
+}
+
+fn syntax_error_messages(text: &str, resolver: &dyn super::IncludeResolver) -> Vec<String> {
+	let source = super::Source {
+		name: "shader.gdshader",
+		text,
+		resolver,
+		is_include: false,
+	};
+	super::check(&source)
+		.syntax_errors
+		.into_iter()
+		.map(|error| error.message)
+		.collect()
+}
+
+#[test]
+fn allows_anything_in_code_that_is_not_compiled() {
+	let text = "shader_type spatial;\n\n#ifdef NEVER\nthis is not shader code {\n#endif\n\nvoid fragment() {\n#if 0\n\t}\n#else\n\tALBEDO = vec3(1.0);\n#endif\n}\n";
+
+	assert_eq!(syntax_error_messages(text, &super::NoIncludes), [""; 0]);
+	assert_eq!(checked_rules(text, &super::NoIncludes), []);
+}
+
+#[test]
+fn allows_macros_that_stand_for_parts_of_statements() {
+	let text = "shader_type spatial;\n\n#define REPEAT(count) for (int index = 0; index < count; index++)\n#define BODY { ALBEDO = vec3(1.0); }\n\nvoid fragment() {\n\tREPEAT(3) BODY\n}\n";
+
+	assert_eq!(syntax_error_messages(text, &super::NoIncludes), [""; 0]);
+	assert_eq!(checked_rules(text, &super::NoIncludes), []);
+}
+
+#[test]
+fn reports_compile_errors_in_shaders_that_only_parse_after_preprocessing() {
+	let text = "shader_type spatial;\n\n#define OPEN {\n\nvoid fragment() OPEN\n\tALBEDO = missing;\n}\n";
+
+	assert_eq!(syntax_error_messages(text, &super::NoIncludes), [""; 0]);
+	assert_eq!(checked_rules(text, &super::NoIncludes), [Rule::UndefinedName]);
+}
+
+#[test]
+fn reports_syntax_errors_of_includes_at_the_include() {
+	let text = "shader_type spatial;\n\n#include \"common.gdshaderinc\"\n\nvoid fragment() {\n}\n";
+	let include = "float brightness() {\n\treturn 1.0\n}\n";
+
+	assert_eq!(
+		syntax_error_messages(text, &OneInclude(include)),
+		["in common.gdshaderinc:2: expected `;`"]
+	);
+}
+
+#[test]
+fn reports_syntax_errors_that_preprocessing_leaves() {
+	let text = "shader_type spatial;\n\n#define SCALE 2.0\n\nvoid fragment() {\n\tALBEDO = vec3(SCALE)\n}\n";
+
+	assert_eq!(syntax_error_messages(text, &super::NoIncludes), ["expected `;`"]);
 }

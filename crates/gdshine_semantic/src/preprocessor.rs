@@ -13,6 +13,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 const MAX_INCLUDE_DEPTH: usize = 25;
 /// How many macro expansions one token may go through before giving up, against runaway recursion.
 const MAX_EXPANSION_DEPTH: usize = 64;
+/// How many tokens one macro invocation may expand to. Macros that use other macros several times grow exponentially.
+const MAX_EXPANSION_TOKENS: usize = 1 << 16;
 
 const TOKEN_PASTE: &str = "##";
 
@@ -345,7 +347,7 @@ impl Preprocessor<'_, '_> {
 	}
 
 	fn directive(&mut self, file: usize, token: &SourceToken<'_>, conditions: &mut Vec<Condition>) {
-		let content = token.text.replace("\\\r\n", " ").replace("\\\n", " ");
+		let content = strip_comments(&token.text.replace("\\\r\n", " ").replace("\\\n", " "));
 		let content = content.trim_start_matches('#').trim();
 		let (name, argument) = content
 			.split_once(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
@@ -627,6 +629,10 @@ impl Preprocessor<'_, '_> {
 		let mut maybe_error = None;
 		let mut index = 0;
 		while let Some((kind, text)) = tokens.get(index) {
+			if output.len() >= MAX_EXPANSION_TOKENS {
+				return Some("Macro expansion limit exceeded.".to_owned());
+			}
+
 			let maybe_definition = (*kind == SyntaxKind::Ident && !expanding.contains(text))
 				.then(|| self.macros.get(text))
 				.flatten();
@@ -669,7 +675,22 @@ impl Preprocessor<'_, '_> {
 						continue;
 					}
 
-					substitute(&definition.body, parameters, &arguments)
+					// Arguments are expanded before they are substituted, so a macro can be called in its own arguments.
+					// Arguments that are pasted to other tokens are used as written.
+					let has_pasting = definition.body.iter().any(|(_, text)| text == TOKEN_PASTE);
+					if has_pasting {
+						substitute(&definition.body, parameters, &arguments)
+					} else {
+						let mut expanded_arguments = Vec::with_capacity(arguments.len());
+						for argument in &arguments {
+							let mut expanded = Vec::new();
+							if let Some(message) = self.expand_tokens(argument, expanding, &mut expanded, depth + 1) {
+								maybe_error = Some(message);
+							}
+							expanded_arguments.push(expanded);
+						}
+						substitute(&definition.body, parameters, &expanded_arguments)
+					}
 				}
 			};
 
@@ -681,6 +702,28 @@ impl Preprocessor<'_, '_> {
 		}
 		maybe_error
 	}
+}
+
+/// Removes the comments from a directive, leaving alone what looks like one inside a string.
+fn strip_comments(directive: &str) -> String {
+	let mut stripped = String::with_capacity(directive.len());
+	let mut is_in_string = false;
+	let mut rest = directive;
+	while let Some(character) = rest.chars().next() {
+		if !is_in_string && rest.starts_with("//") {
+			break;
+		}
+		if !is_in_string && rest.starts_with("/*") {
+			rest = rest[2..].split_once("*/").map_or("", |(_, after)| after);
+			stripped.push(' ');
+			continue;
+		}
+
+		is_in_string ^= character == '"';
+		stripped.push(character);
+		rest = &rest[character.len_utf8()..];
+	}
+	stripped
 }
 
 /// The lexer reads `##` inside a macro body as two stray `#` tokens; this joins them back into one.

@@ -92,3 +92,38 @@ fn maps_output_back_to_source() {
 	let size_location = preprocessed.source_location(size_start..size_start + 1);
 	assert_eq!(&source[size_location.range], "SIZE");
 }
+
+#[test]
+fn expands_macro_called_in_its_own_arguments() {
+	let source = "#define ADD(a, b) ((a) + (b))\nfloat a = ADD(ADD(1.0, 2.0), ADD(3.0, 4.0));\n";
+	let preprocessed = preprocess("main", source, &NoIncludes);
+
+	assert_eq!(preprocessed.errors, []);
+	assert_eq!(
+		squeeze(&preprocessed.text),
+		"float a = ( ( ( ( 1.0 ) + ( 2.0 ) ) ) + ( ( ( 3.0 ) + ( 4.0 ) ) ) );"
+	);
+}
+
+#[test]
+fn ignores_comments_after_directives() {
+	let files = FakeFiles(HashMap::from([("res://noise.gdshaderinc", "float noise;\n")]));
+	let source = "#include \"res://noise.gdshaderinc\" // shared\n#define FAST /* for now */\n#ifdef FAST // always\nint a;\n#endif /* FAST */\n";
+	let preprocessed = preprocess("main", source, &files);
+
+	assert_eq!(preprocessed.errors, []);
+	assert_eq!(squeeze(&preprocessed.text), "float noise; int a;");
+}
+
+#[test]
+fn stops_expanding_macros_that_grow_without_end() {
+	let defines = (1..40)
+		.map(|level| format!("#define GROW{level} GROW{} + GROW{}\n", level - 1, level - 1))
+		.collect::<Vec<String>>()
+		.concat();
+	let source = format!("#define GROW0 1.0\n{defines}float a = GROW39;\n");
+	let preprocessed = preprocess("main", &source, &NoIncludes);
+
+	let messages: Vec<&str> = preprocessed.errors.iter().map(|error| error.message.as_str()).collect();
+	assert_eq!(messages, ["Macro expansion limit exceeded."]);
+}

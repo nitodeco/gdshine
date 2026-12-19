@@ -6,9 +6,12 @@ use std::process::ExitCode;
 
 use clap::Args;
 use gdshine_formatter::FormatError;
+use gdshine_linter::Source;
+use gdshine_syntax::SyntaxError;
 
 use crate::diagnostics::{Problem, plural, render_problems};
-use crate::files::{self, Outcomes};
+use crate::files::{self, Outcomes, ShaderFile};
+use crate::includes::{CachedIncludes, is_include};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE};
 
 #[derive(Args)]
@@ -25,6 +28,8 @@ pub struct FormatArgs {
 enum FormatOutcome {
 	Unchanged,
 	Changed,
+	/// The shader is valid, but only parses after preprocessing.
+	Skipped,
 	Failed(String),
 }
 
@@ -41,17 +46,27 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 		}
 	};
 
+	let includes = CachedIncludes::default();
 	let Outcomes {
 		results: outcomes,
 		errors,
-	} = workspace.map_files(|file| format_file(&file.path, arguments.check));
+	} = workspace.map_files(|file| format_file(file, arguments.check, &includes));
 
 	let mut output = String::new();
 	let mut changed_count = 0_usize;
+	let mut skipped_count = 0_usize;
 	let mut failed_count = 0_usize;
 	for (path, outcome) in &outcomes {
 		match outcome {
 			FormatOutcome::Unchanged => {}
+			FormatOutcome::Skipped => {
+				skipped_count += 1;
+				let _ = writeln!(
+					output,
+					"Skipped {}: its code is only complete after preprocessing",
+					path.display()
+				);
+			}
 			FormatOutcome::Changed => {
 				changed_count += 1;
 				if arguments.check {
@@ -66,7 +81,7 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 	}
 
 	let file_count = outcomes.len();
-	let unchanged_count = file_count - changed_count - failed_count;
+	let unchanged_count = file_count - changed_count - skipped_count - failed_count;
 	let changed_summary = if arguments.check {
 		format!(
 			"{changed_count} {} would be reformatted",
@@ -75,12 +90,19 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 	} else {
 		format!("{changed_count} {} reformatted", plural(changed_count, "file", "files"))
 	};
+	let skipped_summary = if skipped_count > 0 {
+		format!(", {skipped_count} skipped")
+	} else {
+		String::new()
+	};
 	let failed_summary = if failed_count > 0 {
 		format!(", {failed_count} could not be formatted")
 	} else {
 		String::new()
 	};
-	anstream::println!("{output}{changed_summary}, {unchanged_count} already formatted{failed_summary}.");
+	anstream::println!(
+		"{output}{changed_summary}, {unchanged_count} already formatted{skipped_summary}{failed_summary}."
+	);
 
 	for error in &errors {
 		anstream::eprintln!("error: {error}");
@@ -134,7 +156,20 @@ fn format_stdin(is_check_only: bool) -> ExitCode {
 	}
 }
 
-fn format_file(path: &Path, is_check_only: bool) -> FormatOutcome {
+/// What stops a shader that doesn't parse as written from compiling, if anything does: macros and conditionals can
+/// make it whole.
+fn compile_errors(file: &ShaderFile, source: &str, includes: &CachedIncludes) -> Vec<SyntaxError> {
+	gdshine_linter::check(&Source {
+		name: &file.canonical_path.to_string_lossy(),
+		text: source,
+		resolver: includes,
+		is_include: is_include(&file.path),
+	})
+	.syntax_errors
+}
+
+fn format_file(file: &ShaderFile, is_check_only: bool, includes: &CachedIncludes) -> FormatOutcome {
+	let path = file.path.as_path();
 	let source = match fs::read_to_string(path) {
 		Ok(source) => source,
 		Err(error) => return FormatOutcome::Failed(format!("error: could not read {}: {error}\n\n", path.display())),
@@ -152,8 +187,13 @@ fn format_file(path: &Path, is_check_only: bool) -> FormatOutcome {
 				Err(error) => FormatOutcome::Failed(format!("error: could not write {}: {error}\n\n", path.display())),
 			}
 		}
-		Err(FormatError::Syntax(errors)) => {
-			FormatOutcome::Failed(render_problems(path, &source, errors.iter().map(Problem::from)))
+		Err(FormatError::Syntax(_)) => {
+			let errors = compile_errors(file, &source, includes);
+			if errors.is_empty() {
+				FormatOutcome::Skipped
+			} else {
+				FormatOutcome::Failed(render_problems(path, &source, errors.iter().map(Problem::from)))
+			}
 		}
 		Err(FormatError::ChangedMeaning) => FormatOutcome::Failed(format!(
 			"error: formatting {} would change its meaning, so it was left alone. This is a bug in gdshine.\n\n",

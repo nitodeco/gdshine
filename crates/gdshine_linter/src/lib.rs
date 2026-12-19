@@ -14,6 +14,7 @@ use trivia::Trivia;
 /// A check the linter runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Rule {
+	DeclarationOrder,
 	DeviceLimitExceeded,
 	DivisionByZero,
 	FloatComparison,
@@ -29,6 +30,7 @@ pub enum Rule {
 	InvalidStatement,
 	MagicPositionWrite,
 	MissingReturn,
+	NamingConvention,
 	PreprocessorError,
 	Recursion,
 	Redefinition,
@@ -46,7 +48,8 @@ pub enum Rule {
 }
 
 /// Every rule with its name, used in configuration, suppression comments and output.
-const NAME_BY_RULE: [(Rule, &str); 29] = [
+const NAME_BY_RULE: [(Rule, &str); 31] = [
+	(Rule::DeclarationOrder, "declaration-order"),
 	(Rule::DeviceLimitExceeded, "device-limit-exceeded"),
 	(Rule::DivisionByZero, "division-by-zero"),
 	(Rule::FloatComparison, "float-comparison"),
@@ -62,6 +65,7 @@ const NAME_BY_RULE: [(Rule, &str); 29] = [
 	(Rule::InvalidStatement, "invalid-statement"),
 	(Rule::MagicPositionWrite, "magic-position-write"),
 	(Rule::MissingReturn, "missing-return"),
+	(Rule::NamingConvention, "naming-convention"),
 	(Rule::PreprocessorError, "preprocessor-error"),
 	(Rule::Recursion, "recursion"),
 	(Rule::Redefinition, "redefinition"),
@@ -219,7 +223,11 @@ fn lint_rules(root: &SyntaxNode, trivia: &Trivia) -> Vec<Diagnostic> {
 			}
 			_ => {}
 		}
+		rules::naming_convention::check(&node, &mut diagnostics);
 	}
+
+	rules::declaration_order::check(root, &mut diagnostics);
+	rules::naming_convention::check_macros(&trivia.macro_names, &mut diagnostics);
 
 	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
 	unused_globals.finish(trivia, &mut diagnostics);

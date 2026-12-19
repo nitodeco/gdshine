@@ -49,6 +49,12 @@ vec3 gerstner_wave(vec2 direction, vec2 position, float time, inout vec3 tangent
 	return vec3(unit_direction.x * amplitude * cos(phase), amplitude * sin(phase), unit_direction.y * amplitude * cos(phase));
 }
 
+float linear_depth(float raw_depth, vec2 screen_uv, mat4 inverse_projection) {
+	vec4 ndc = vec4(screen_uv * 2.0 - 1.0, raw_depth, 1.0);
+	vec4 view = inverse_projection * ndc;
+	return -view.z / view.w;
+}
+
 void vertex() {
 	world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 tangent = vec3(1.0, 0.0, 0.0);
@@ -62,12 +68,6 @@ void vertex() {
 	NORMAL = normalize(cross(binormal, tangent));
 	TANGENT = normalize(tangent);
 	BINORMAL = normalize(binormal);
-}
-
-float linear_depth(float raw_depth, vec2 screen_uv, mat4 inverse_projection) {
-	vec4 ndc = vec4(screen_uv * 2.0 - 1.0, raw_depth, 1.0);
-	vec4 view = inverse_projection * ndc;
-	return -view.z / view.w;
 }
 
 void fragment() {

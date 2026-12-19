@@ -1,0 +1,17 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/style.gdshader
+---
+4: naming-convention macro `max_steps` should be written in CONSTANT_CASE, like `MAX_STEPS`: `max_steps`
+7: naming-convention constant `goldenRatio` should be written in CONSTANT_CASE, like `GOLDEN_RATIO`: `goldenRatio`
+8: declaration-order constants that uniforms use should come before constants: `SIZE`
+10: naming-convention uniform `Strength` should be written in snake_case, like `strength`: `Strength`
+15: naming-convention struct member `Origin` should be written in snake_case, like `origin`: `Origin`
+23: declaration-order varyings should come before `vertex()`: `fadeAmount`
+23: naming-convention varying `fadeAmount` should be written in snake_case, like `fade_amount`: `fadeAmount`
+25: declaration-order functions should come before `vertex()`: `computeHDRValue`
+25: naming-convention function `computeHDRValue` should be written in snake_case, like `compute_hdr_value`: `computeHDRValue`
+25: naming-convention parameter `inputValue` should be written in snake_case, like `input_value`: `inputValue`
+26: naming-convention constant `limit` should be written in CONSTANT_CASE, like `LIMIT`: `limit`
+27: naming-convention variable `scaledValue` should be written in snake_case, like `scaled_value`: `scaledValue`

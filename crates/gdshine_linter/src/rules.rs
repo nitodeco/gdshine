@@ -1,5 +1,7 @@
+pub(crate) mod declaration_order;
 pub(crate) mod division_by_zero;
 pub(crate) mod invalid_math_argument;
+pub(crate) mod naming_convention;
 pub(crate) mod self_assignment;
 pub(crate) mod smoothstep_equal_edges;
 pub(crate) mod unreachable_code;

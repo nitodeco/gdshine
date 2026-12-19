@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode, TextSize};
+use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use rowan::{GreenNodeData, Language};
 
 use crate::{Diagnostic, Rule};
@@ -30,6 +30,8 @@ pub(crate) struct Trivia {
 	pub(crate) directive_words: HashSet<String>,
 	/// Whether the shader includes another file.
 	pub(crate) has_include: bool,
+	/// The names `#define` directives define, with where they are.
+	pub(crate) macro_names: Vec<(String, TextRange)>,
 	suppressions: Vec<Suppression>,
 }
 
@@ -54,6 +56,24 @@ impl RawKinds {
 struct Cursor {
 	offset: TextSize,
 	is_at_line_start: bool,
+}
+
+/// The name a `#define` directive at `offset` defines, and where the name is.
+fn defined_macro(directive: &str, offset: TextSize) -> Option<(String, TextRange)> {
+	let after_hash = directive.strip_prefix('#')?;
+	let after_keyword = after_hash.trim_start().strip_prefix("define")?;
+	let name_start = directive.len() - after_keyword.trim_start().len();
+	let name: String = directive[name_start..]
+		.chars()
+		.take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+		.collect();
+	if name.is_empty() {
+		return None;
+	}
+
+	let start = offset + TextSize::try_from(name_start).ok()?;
+	let range = TextRange::at(start, TextSize::try_from(name.len()).ok()?);
+	Some((name, range))
 }
 
 impl Trivia {
@@ -81,6 +101,9 @@ impl Trivia {
 
 			if kind == raw_kinds.preprocessor_directive {
 				self.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
+				if let Some((name, range)) = defined_macro(text, cursor.offset) {
+					self.macro_names.push((name, range));
+				}
 				self.directive_words.extend(words(text).map(str::to_owned));
 			} else if kind == raw_kinds.line_comment
 				&& let Some(rules) = parse_suppression(text)

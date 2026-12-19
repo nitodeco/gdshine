@@ -8,7 +8,6 @@ uniform sampler2D splat_map : hint_default_white, filter_linear;
 uniform sampler2DArray albedo_layers : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2DArray normal_layers : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float height_scale : hint_range(0.0, 500.0) = 120.0;
-const float LAYER_SCALES[4] = {0.25, 0.1, 0.05, 0.5};
 uniform float blend_sharpness : hint_range(1.0, 32.0) = 8.0;
 uniform float slope_start : hint_range(0.0, 1.0) = 0.6;
 uniform float slope_end : hint_range(0.0, 1.0) = 0.8;
@@ -16,6 +15,8 @@ uniform float snow_height : hint_range(0.0, 500.0) = 90.0;
 uniform vec4 snow_tint : source_color = vec4(0.92, 0.95, 1.0, 1.0);
 instance uniform float wetness : hint_range(0.0, 1.0) = 0.0;
 global uniform vec3 sun_direction;
+
+const float LAYER_SCALES[4] = {0.25, 0.1, 0.05, 0.5};
 
 struct Layer {
 	vec3 albedo;
@@ -38,14 +39,6 @@ vec3 normal_from_heights(vec2 uv, vec2 texel) {
 	return normalize(vec3(left - right, 2.0, down - up));
 }
 
-void vertex() {
-	vec2 texel = 1.0 / vec2(textureSize(height_map, 0));
-	VERTEX.y = sample_height(UV);
-	NORMAL = normal_from_heights(UV, texel);
-	world_normal = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
-	world_height = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
-}
-
 Layer sample_layer(int index, vec2 world_uv) {
 	vec3 uvw = vec3(world_uv * LAYER_SCALES[index], float(index));
 	Layer layer;
@@ -59,6 +52,14 @@ vec4 height_blend_weights(vec4 weights, vec4 heights) {
 	vec4 combined = weights * pow(heights + 0.001, vec4(blend_sharpness));
 	float total = combined.x + combined.y + combined.z + combined.w;
 	return total > 0.0 ? combined / total : vec4(1.0, 0.0, 0.0, 0.0);
+}
+
+void vertex() {
+	vec2 texel = 1.0 / vec2(textureSize(height_map, 0));
+	VERTEX.y = sample_height(UV);
+	NORMAL = normal_from_heights(UV, texel);
+	world_normal = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	world_height = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
 }
 
 void fragment() {

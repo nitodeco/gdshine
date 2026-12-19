@@ -251,6 +251,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdshine_semantic"
+version = "0.0.0"
+dependencies = [
+ "insta",
+]
+
+[[package]]
 name = "gdshine_syntax"
 version = "0.0.0"
 dependencies = [

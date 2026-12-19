@@ -42,7 +42,7 @@ runs:
         mkdir -p "$install_dir"
         if [ "$RUNNER_OS" = "Windows" ]; then
           curl -fsSL "$base_url/gdshine-$target.zip" -o "$install_dir/gdshine.zip"
-          unzip -o -q "$install_dir/gdshine.zip" -d "$install_dir"
+          pwsh -NoProfile -Command "Expand-Archive -Force -Path '$install_dir/gdshine.zip' -DestinationPath '$install_dir'"
         else
           curl -fsSL "$base_url/gdshine-$target.tar.gz" | tar -xz -C "$install_dir"
         fi

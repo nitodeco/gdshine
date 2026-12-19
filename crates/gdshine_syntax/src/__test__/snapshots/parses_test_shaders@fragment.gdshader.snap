@@ -1,0 +1,53 @@
+---
+source: crates/gdshine_syntax/src/lib.test.rs
+expression: parse(&text).debug_dump()
+input_file: crates/gdshine_syntax/src/__test__/parser/fragment.gdshader
+---
+Root@0..84
+  PreprocessorDirective@0..29 "#include \"header.gdsh ..."
+  Whitespace@29..31 "\n\t"
+  Error@31..37
+    ReturnKw@31..37 "return"
+  Whitespace@37..38 " "
+  VarDecl@38..42
+    TypeRef@38..42
+      Ident@38..42 "vec4"
+  Error@42..48
+    LParen@42..43 "("
+    FloatNumber@43..46 "0.0"
+    RParen@46..47 ")"
+    Semicolon@47..48 ";"
+  Whitespace@48..49 "\n"
+  Error@49..50
+    RBrace@49..50 "}"
+  Whitespace@50..51 "\n"
+  Error@51..52
+    RBrace@51..52 "}"
+  Whitespace@52..53 "\n"
+  FnDef@53..83
+    TypeRef@53..58
+      Ident@53..58 "float"
+    Whitespace@58..59 " "
+    Ident@59..64 "after"
+    ParamList@64..66
+      LParen@64..65 "("
+      RParen@65..66 ")"
+    Whitespace@66..67 " "
+    Block@67..83
+      LBrace@67..68 "{"
+      Whitespace@68..70 "\n\t"
+      ReturnStmt@70..81
+        ReturnKw@70..76 "return"
+        Whitespace@76..77 " "
+        Literal@77..80
+          FloatNumber@77..80 "1.0"
+        Semicolon@80..81 ";"
+      Whitespace@81..82 "\n"
+      RBrace@82..83 "}"
+  Whitespace@83..84 "\n"
+error 31..37: expected a declaration
+error 42..43: expected a name
+error 42..42: expected `;`
+error 42..43: expected a declaration
+error 49..50: expected a declaration
+error 51..52: expected a declaration

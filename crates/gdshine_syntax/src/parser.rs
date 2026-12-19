@@ -190,14 +190,16 @@ impl Parser {
 		let mark = self.open();
 		self.error(message);
 		let mut brace_depth = 0_usize;
+		let mut has_skipped = false;
 
 		loop {
 			match self.current() {
 				SyntaxKind::LBrace => brace_depth += 1,
-				SyntaxKind::RBrace if brace_depth == 0 => break,
-				SyntaxKind::RBrace => brace_depth -= 1,
+				SyntaxKind::RBrace if brace_depth == 0 && has_skipped => break,
+				SyntaxKind::RBrace if brace_depth > 0 => brace_depth -= 1,
 				_ => {}
 			}
+			has_skipped = true;
 
 			let kind = self.current();
 			self.advance();

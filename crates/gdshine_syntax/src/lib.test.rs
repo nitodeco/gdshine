@@ -41,3 +41,14 @@ fn survives_arbitrary_prefixes_of_a_shader() {
 		assert_eq!(parse(prefix).syntax().to_string(), prefix);
 	}
 }
+
+#[test]
+fn survives_arbitrary_suffixes_of_a_shader() {
+	let path = format!("{}/src/__test__/parser/statements.gdshader", env!("CARGO_MANIFEST_DIR"));
+	let text = fs::read_to_string(&path).expect("test shader is readable");
+
+	for (start, _) in text.char_indices() {
+		let suffix = &text[start..];
+		assert_eq!(parse(suffix).syntax().to_string(), suffix);
+	}
+}

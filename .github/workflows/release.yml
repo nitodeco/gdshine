@@ -2,10 +2,11 @@ name: Release
 
 # Pushing a tag such as v0.1.0 builds the binaries, the Godot add-on and the VS Code extension, publishes a GitHub
 # release with them, and updates the Homebrew tap, crates.io, and the VS Code Marketplace and Open VSX when their tokens
-# are set. Running the workflow by hand only builds, to try the release before tagging.
+# are set. Running the workflow by hand only builds, to try the release before tagging. Only full versions release:
+# the major tag the GitHub Action is used by, such as v0, does not.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions:

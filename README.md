@@ -113,7 +113,7 @@ On open source Godot projects (mean wall time):
 | --- | --- | --- | --- |
 | [godot-demo-projects](https://github.com/godotengine/godot-demo-projects) | 50 | 12.6 ms | 9.9 ms |
 | [GDQuest godot-shaders](https://github.com/GDQuest/godot-shaders) | 58 | 7.8 ms | 5.7 ms |
-| [godot_heightmap_plugin](https://github.com/Zylann/godot_heightmap_plugin) | 36 | 9.1 ms | 5.4 ms |
+| [godot_heightmap_plugin](https://github.com/Zylann/godot_heightmap_plugin) | 36 | 11.4 ms | 7.3 ms |
 
 ## Building from source
 

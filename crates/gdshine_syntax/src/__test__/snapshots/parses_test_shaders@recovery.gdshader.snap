@@ -3,7 +3,7 @@ source: crates/gdshine_syntax/src/lib.test.rs
 expression: parse(&text).debug_dump()
 input_file: crates/gdshine_syntax/src/__test__/parser/recovery.gdshader
 ---
-Root@0..234
+Root@0..346
   ShaderTypeDecl@0..19
     ShaderTypeKw@0..11 "shader_type"
     Whitespace@11..12 " "
@@ -129,12 +129,10 @@ Root@0..234
                 FloatNumber@179..182 "1.0"
               RParen@182..183 ")"
       Whitespace@183..184 " "
-      Error@184..185
+      Error@184..190
         ErrorToken@184..185 "@"
-      Whitespace@185..186 " "
-      ExprStmt@186..190
-        Literal@186..189
-          FloatNumber@186..189 "2.0"
+        Whitespace@185..186 " "
+        FloatNumber@186..189 "2.0"
         Semicolon@189..190 ";"
       Whitespace@190..191 "\n"
       RBrace@191..192 "}"
@@ -165,7 +163,81 @@ Root@0..234
         Semicolon@230..231 ";"
       Whitespace@231..232 "\n"
       RBrace@232..233 "}"
-  Whitespace@233..234 "\n"
+  Whitespace@233..235 "\n\n"
+  Error@235..249
+    LBrace@235..236 "{"
+    Whitespace@236..237 " "
+    FloatNumber@237..241 "0.25"
+    Comma@241..242 ","
+    Whitespace@242..243 " "
+    FloatNumber@243..246 "0.1"
+    Whitespace@246..247 " "
+    RBrace@247..248 "}"
+    Semicolon@248..249 ";"
+  Whitespace@249..250 "\n"
+  UniformDecl@250..294
+    UniformKw@250..257 "uniform"
+    Whitespace@257..258 " "
+    TypeRef@258..263
+      Ident@258..263 "float"
+    Whitespace@263..264 " "
+    Ident@264..276 "layer_scales"
+    ArraySize@276..279
+      LBracket@276..277 "["
+      Literal@277..278
+        IntNumber@277..278 "2"
+      RBracket@278..279 "]"
+    Whitespace@279..280 " "
+    Eq@280..281 "="
+    Whitespace@281..282 " "
+    InitList@282..293
+      LBrace@282..283 "{"
+      Literal@283..287
+        FloatNumber@283..287 "0.25"
+      Comma@287..288 ","
+      Whitespace@288..289 " "
+      Literal@289..292
+        FloatNumber@289..292 "0.1"
+      RBrace@292..293 "}"
+    Semicolon@293..294 ";"
+  Whitespace@294..296 "\n\n"
+  FnDef@296..345
+    TypeRef@296..300
+      Ident@296..300 "void"
+    Whitespace@300..301 " "
+    Ident@301..311 "after_junk"
+    ParamList@311..313
+      LParen@311..312 "("
+      RParen@312..313 ")"
+    Whitespace@313..314 " "
+    Block@314..345
+      LBrace@314..315 "{"
+      Whitespace@315..317 "\n\t"
+      Error@317..327
+        RParen@317..318 ")"
+        Whitespace@318..319 " "
+        RBracket@319..320 "]"
+        Whitespace@320..321 " "
+        Star@321..322 "*"
+        Whitespace@322..323 " "
+        FloatNumber@323..326 "2.0"
+        Semicolon@326..327 ";"
+      Whitespace@327..329 "\n\t"
+      VarDecl@329..343
+        TypeRef@329..334
+          Ident@329..334 "float"
+        Whitespace@334..335 " "
+        Declarator@335..342
+          Ident@335..336 "y"
+          Whitespace@336..337 " "
+          Eq@337..338 "="
+          Whitespace@338..339 " "
+          Literal@339..342
+            FloatNumber@339..342 "1.0"
+        Semicolon@342..343 ";"
+      Whitespace@343..344 "\n"
+      RBrace@344..345 "}"
+  Whitespace@345..346 "\n"
 error 19..19: expected `;`
 error 46..47: expected a hint
 error 65..65: expected an identifier
@@ -174,3 +246,5 @@ error 116..117: expected an expression
 error 131..131: expected `)`
 error 142..142: expected `;`
 error 184..185: unexpected character `@`
+error 235..236: expected a declaration
+error 317..318: expected a statement

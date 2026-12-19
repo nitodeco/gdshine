@@ -16,3 +16,11 @@ void fragment() {
 void still_parsed() {
 	float x = 1.0;
 }
+
+{ 0.25, 0.1 };
+uniform float layer_scales[2] = {0.25, 0.1};
+
+void after_junk() {
+	) ] * 2.0;
+	float y = 1.0;
+}

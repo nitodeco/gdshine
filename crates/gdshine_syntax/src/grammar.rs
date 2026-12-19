@@ -29,7 +29,7 @@ fn top_level_item(parser: &mut Parser) {
 		VaryingKw => varying_declaration(parser),
 		StructKw => struct_definition(parser),
 		ConstKw | LowpKw | MediumpKw | HighpKw | Ident => variable_or_function(parser),
-		_ => parser.advance_with_error("expected a declaration"),
+		_ => parser.skip_with_error("expected a declaration", TOP_LEVEL_RECOVERY),
 	}
 }
 
@@ -81,7 +81,7 @@ fn uniform_declaration(parser: &mut Parser) {
 		hint_list(parser);
 	}
 	if parser.eat(Eq) {
-		expression(parser);
+		initializer(parser);
 	}
 	parser.expect(Semicolon);
 	parser.close(declaration, UniformDecl);
@@ -161,6 +161,23 @@ fn struct_definition(parser: &mut Parser) {
 	parser.expect(Semicolon);
 	parser.close(definition, StructDef);
 }
+
+const TOP_LEVEL_RECOVERY: &[SyntaxKind] = &[
+	ShaderTypeKw,
+	RenderModeKw,
+	StencilModeKw,
+	UniformKw,
+	GlobalKw,
+	InstanceKw,
+	GroupUniformsKw,
+	VaryingKw,
+	StructKw,
+	ConstKw,
+	LowpKw,
+	MediumpKw,
+	HighpKw,
+	Ident,
+];
 
 const TOP_LEVEL_FIRST: &[SyntaxKind] = &[
 	ShaderTypeKw,

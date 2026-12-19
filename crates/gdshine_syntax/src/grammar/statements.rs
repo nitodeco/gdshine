@@ -3,6 +3,11 @@ use super::{at_declaration_start, expression, variable_declaration};
 use crate::SyntaxKind::{self, *};
 use crate::parser::Parser;
 
+const STATEMENT_RECOVERY: &[SyntaxKind] = &[
+	IfKw, ForKw, WhileKw, DoKw, SwitchKw, ReturnKw, BreakKw, ContinueKw, DiscardKw, ConstKw, LowpKw, MediumpKw,
+	HighpKw, Ident,
+];
+
 pub(crate) fn block(parser: &mut Parser) {
 	let block = parser.open();
 	if !parser.eat(LBrace) {
@@ -34,7 +39,7 @@ fn statement(parser: &mut Parser) {
 		ConstKw | LowpKw | MediumpKw | HighpKw => variable_declaration(parser),
 		Ident if at_declaration_start(parser) => variable_declaration(parser),
 		_ if at_expression_start(parser) => expression_statement(parser),
-		_ => parser.advance_with_error("expected a statement"),
+		_ => parser.skip_with_error("expected a statement", STATEMENT_RECOVERY),
 	}
 }
 

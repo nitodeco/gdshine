@@ -183,6 +183,34 @@ impl Parser {
 		self.close(mark, SyntaxKind::Error);
 	}
 
+	/// Reports one error and skips tokens until one in `recovery` or the end of a statement, so a run of unexpected
+	/// tokens produces a single error. Always consumes at least one token. Braced groups are skipped whole, and a `}`
+	/// that closes an enclosing block is left for it.
+	pub(crate) fn skip_with_error(&mut self, message: impl Into<String>, recovery: &[SyntaxKind]) {
+		let mark = self.open();
+		self.error(message);
+		let mut brace_depth = 0_usize;
+
+		loop {
+			match self.current() {
+				SyntaxKind::LBrace => brace_depth += 1,
+				SyntaxKind::RBrace if brace_depth == 0 => break,
+				SyntaxKind::RBrace => brace_depth -= 1,
+				_ => {}
+			}
+
+			let kind = self.current();
+			self.advance();
+			let is_statement_end = brace_depth == 0
+				&& (kind == SyntaxKind::Semicolon || (kind == SyntaxKind::RBrace && !self.at(SyntaxKind::Semicolon)));
+			if is_statement_end || self.at_end() || (brace_depth == 0 && self.at_any(recovery)) {
+				break;
+			}
+		}
+
+		self.close(mark, SyntaxKind::Error);
+	}
+
 	fn current_range(&self) -> TextRange {
 		if let Some(token) = self.significant_tokens.get(self.position) {
 			return token.range;

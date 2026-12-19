@@ -103,7 +103,7 @@ ignore = ["unused-variable"]
 
 ## Performance
 
-On an Apple M1 Pro, gdshine checks and lints 600 shaders (51,800 lines) in about 40 ms and verifies their formatting in about 33 ms, using under 9 MB of memory. The release binary is about 1.8 MB.
+On an Apple M1 Pro, gdshine compile checks and lints 600 shaders (51,600 lines) in about 90 ms and verifies their formatting in about 35 ms, using about 10 MB of memory. The release binary is about 1.9 MB.
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 
@@ -111,10 +111,9 @@ On open source Godot projects (mean wall time):
 
 | Project | Shaders | check | format --check |
 | --- | --- | --- | --- |
-| [godot-demo-projects](https://github.com/godotengine/godot-demo-projects) | 50 | 6.5 ms | 5.9 ms |
-| [GDQuest godot-shaders](https://github.com/GDQuest/godot-shaders) | 58 | 6.2 ms | 5.6 ms |
-| [godot_heightmap_plugin](https://github.com/Zylann/godot_heightmap_plugin) | 36 | 5.9 ms | 5.2 ms |
-| [godot_voxel](https://github.com/Zylann/godot_voxel) | 5 | 7.3 ms | 6.8 ms |
+| [godot-demo-projects](https://github.com/godotengine/godot-demo-projects) | 50 | 12.6 ms | 9.9 ms |
+| [GDQuest godot-shaders](https://github.com/GDQuest/godot-shaders) | 58 | 7.8 ms | 5.7 ms |
+| [godot_heightmap_plugin](https://github.com/Zylann/godot_heightmap_plugin) | 36 | 9.1 ms | 5.4 ms |
 
 ## Building from source
 

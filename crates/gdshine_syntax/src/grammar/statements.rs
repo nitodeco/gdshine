@@ -24,6 +24,10 @@ pub(crate) fn block(parser: &mut Parser) {
 }
 
 fn statement(parser: &mut Parser) {
+	if !parser.enter() {
+		return;
+	}
+
 	match parser.current() {
 		LBrace => block(parser),
 		IfKw => if_statement(parser),
@@ -41,6 +45,7 @@ fn statement(parser: &mut Parser) {
 		_ if at_expression_start(parser) => expression_statement(parser),
 		_ => parser.skip_with_error("expected a statement", STATEMENT_RECOVERY),
 	}
+	parser.leave(1);
 }
 
 fn keyword_statement(parser: &mut Parser, kind: SyntaxKind) {

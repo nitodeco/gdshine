@@ -11,6 +11,12 @@ use crate::{SyntaxError, SyntaxKind};
 
 /// How many times the parser may look at the same token before it is considered stuck.
 const LOOKAHEAD_FUEL: u32 = 256;
+/// How many more times it may look at the same token for each rule it is inside of, since every one of them looks at
+/// the token after its last one.
+const LOOKAHEAD_FUEL_PER_LEVEL: u32 = 32;
+/// How deeply expressions and statements may nest. Everything that reads the tree recurses into it, so deeper input
+/// is an error rather than a stack overflow.
+const MAX_DEPTH: u32 = 256;
 
 enum Event {
 	Open {
@@ -42,6 +48,8 @@ pub(crate) struct Parser {
 	significant_tokens: Vec<SignificantToken>,
 	position: usize,
 	fuel: Cell<u32>,
+	depth: u32,
+	has_given_up: bool,
 	events: Vec<Event>,
 	errors: Vec<SyntaxError>,
 	text_length: TextSize,
@@ -66,6 +74,8 @@ impl Parser {
 			significant_tokens,
 			position: 0,
 			fuel: Cell::new(LOOKAHEAD_FUEL),
+			depth: 0,
+			has_given_up: false,
 			events: Vec::new(),
 			errors: Vec::new(),
 			text_length: offset,
@@ -108,9 +118,37 @@ impl Parser {
 
 	pub(crate) fn advance(&mut self) {
 		assert!(!self.at_end(), "the parser advanced past the end of the input");
-		self.fuel.set(LOOKAHEAD_FUEL);
+		self.fuel.set(LOOKAHEAD_FUEL + LOOKAHEAD_FUEL_PER_LEVEL * self.depth);
 		self.events.push(Event::Advance);
 		self.position += 1;
+	}
+
+	/// Enters a rule that can contain itself. Returns `false` if that would nest too deeply, after reporting it and
+	/// skipping the rest of the input; the rule must then return without calling [`Parser::leave`].
+	pub(crate) fn enter(&mut self) -> bool {
+		if self.depth < MAX_DEPTH {
+			self.depth += 1;
+			return true;
+		}
+
+		if !self.has_given_up {
+			let range = self.current_range();
+			self.errors
+				.push(SyntaxError::new("this is nested too deeply to check", range));
+			let rest = self.open();
+			while !self.at_end() {
+				self.advance();
+			}
+			self.close(rest, SyntaxKind::Error);
+			self.has_given_up = true;
+		}
+
+		false
+	}
+
+	/// Leaves as many rules as were entered.
+	pub(crate) fn leave(&mut self, levels: u32) {
+		self.depth -= levels;
 	}
 
 	pub(crate) fn at_end(&self) -> bool {
@@ -158,7 +196,7 @@ impl Parser {
 			.significant_tokens
 			.get(self.position)
 			.is_some_and(|token| token.kind == SyntaxKind::ErrorToken);
-		if is_at_error_token {
+		if is_at_error_token || self.has_given_up {
 			return;
 		}
 
@@ -177,7 +215,7 @@ impl Parser {
 			.significant_tokens
 			.get(self.position)
 			.is_some_and(|token| token.kind == SyntaxKind::ErrorToken);
-		if is_at_error_token {
+		if is_at_error_token || self.has_given_up {
 			return;
 		}
 

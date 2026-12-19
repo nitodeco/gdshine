@@ -155,7 +155,7 @@ fn check_input(text: &str) {
 		resolver: &NoIncludes,
 		is_include: false,
 	};
-	let diagnostics = gdshine_linter::check(&parsed.syntax(), &source);
+	let diagnostics = gdshine_linter::check(&source).diagnostics;
 	for diagnostic in &diagnostics {
 		assert!(
 			usize::from(diagnostic.range.end()) <= text.len(),
@@ -203,5 +203,54 @@ fn survives_mutated_shaders() {
 		for shader in &shaders {
 			check_input(&mutate(shader, &mut random));
 		}
+	}
+}
+
+/// Shaders that nest `depth` levels deep in every way the grammar allows, complete and cut off.
+fn nested_shaders(depth: usize) -> Vec<String> {
+	let in_function = |body: &str| format!("shader_type spatial;\nvoid fragment() {{\n{body}\n}}\n");
+	let expressions = [
+		format!("{}1.0{}", "(".repeat(depth), ")".repeat(depth)),
+		format!("{}1.0{}", "sin(".repeat(depth), ")".repeat(depth)),
+		format!("{}1.0", "-".repeat(depth)),
+		format!("{}1.0", "true ? 1.0 : ".repeat(depth)),
+		format!("1.0{}", " + 1.0".repeat(depth)),
+		format!("vec4(1.0){}", ".xyzw".repeat(depth)),
+		format!("1.0{}", " + (1.0".repeat(depth)),
+		"sin(".repeat(depth),
+		"(".repeat(depth),
+		"vec4(1.0)[".repeat(depth),
+	];
+	let statements = [
+		format!("{}{}", "{".repeat(depth), "}".repeat(depth)),
+		"{".repeat(depth),
+		format!("{}ALBEDO = vec3(0.0);", "if (true) ".repeat(depth)),
+		format!("if (true) {{}}{}", " else if (true) {}".repeat(depth)),
+		format!("{}ALBEDO = vec3(0.0);", "while (true) for (;;) ".repeat(depth / 2)),
+	];
+
+	expressions
+		.iter()
+		.map(|expression| in_function(&format!("\tfloat value = {expression};\n\tALBEDO = vec3(value);")))
+		.chain(statements.iter().map(|statement| in_function(statement)))
+		.collect()
+}
+
+#[test]
+fn survives_deep_nesting() {
+	for depth in [200, 300, 20_000] {
+		for shader in nested_shaders(depth) {
+			check_input(&shader);
+		}
+	}
+}
+
+#[test]
+fn accepts_reasonably_deep_nesting() {
+	let shaders = nested_shaders(200);
+	let complete = [0, 1, 2, 3, 4, 5, 10, 12, 13, 14].map(|index| &shaders[index]);
+
+	for shader in complete {
+		assert_eq!(gdshine_syntax::parse(shader).errors(), [], "{shader}");
 	}
 }

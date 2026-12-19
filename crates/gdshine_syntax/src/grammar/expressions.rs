@@ -52,8 +52,16 @@ fn infix_binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
 }
 
 fn expression_with_binding_power(parser: &mut Parser, minimum_binding_power: u8) -> Option<MarkClosed> {
-	let mut left = prefix_or_primary(parser)?;
+	if !parser.enter() {
+		return None;
+	}
+	let Some(mut left) = prefix_or_primary(parser) else {
+		parser.leave(1);
+		return None;
+	};
 
+	// Every operator wraps what is to its left, which nests the tree one level deeper.
+	let mut levels = 1;
 	loop {
 		let operator = parser.current();
 		match operator {
@@ -112,7 +120,13 @@ fn expression_with_binding_power(parser: &mut Parser, minimum_binding_power: u8)
 				left = parser.close(binary, BinaryExpr);
 			}
 		}
+
+		if !parser.enter() {
+			break;
+		}
+		levels += 1;
 	}
+	parser.leave(levels);
 
 	Some(left)
 }

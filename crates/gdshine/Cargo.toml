@@ -11,7 +11,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+annotate-snippets.workspace = true
+anstream.workspace = true
 clap.workspace = true
+gdshine_syntax.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+serde.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

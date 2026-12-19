@@ -38,14 +38,52 @@ fn line_end(maybe_next: Option<SyntaxToken>) -> Option<TextSize> {
 	Some(next.text_range().start() + TextSize::try_from(newline + 1).ok()?)
 }
 
-/// Removes the statements from `first` to `last`, with their lines when nothing else is on them.
+/// How much of a whitespace token is spaces and tabs next to a statement: at its end if `is_before`, else at its
+/// start.
+fn horizontal_whitespace(maybe_token: Option<SyntaxToken>, is_before: bool) -> TextSize {
+	let length = maybe_token
+		.filter(|token| token.kind() == SyntaxKind::Whitespace)
+		.map_or(0, |token| {
+			let is_horizontal = |character: &char| matches!(character, ' ' | '\t');
+			if is_before {
+				token.text().chars().rev().take_while(is_horizontal).count()
+			} else {
+				token.text().chars().take_while(is_horizontal).count()
+			}
+		});
+	TextSize::try_from(length).unwrap_or_default()
+}
+
+/// Removes the statements from `first` to `last`. Their lines go too when nothing else is on them; otherwise the
+/// space that separated them from the rest of the line does. Statements that are the whole body of an `if` or a loop
+/// are replaced with an empty block, so that the statement after them doesn't become the body.
 pub(crate) fn remove_statements(first: &SyntaxNode, last: &SyntaxNode) -> Fix {
 	let statements = TextRange::new(first.text_range().start(), last.text_range().end());
-	let maybe_start = first.first_token().and_then(|token| line_start(token.prev_token()));
-	let maybe_end = last.last_token().and_then(|token| line_end(token.next_token()));
-	let range = match (maybe_start, maybe_end) {
+	let is_in_statement_list = first.parent().is_some_and(|parent| {
+		matches!(
+			parent.kind(),
+			SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+		)
+	});
+	if !is_in_statement_list {
+		return Fix {
+			range: statements,
+			replacement: "{}".to_owned(),
+		};
+	}
+
+	let maybe_previous = first.first_token().and_then(SyntaxToken::prev_token);
+	let maybe_next = last.last_token().and_then(SyntaxToken::next_token);
+	let range = match (line_start(maybe_previous), line_end(maybe_next)) {
 		(Some(start), Some(end)) => TextRange::new(start, end),
-		_ => statements,
+		(Some(_), None) => TextRange::new(
+			statements.start(),
+			statements.end() + horizontal_whitespace(maybe_next, false),
+		),
+		(None, _) => TextRange::new(
+			statements.start() - horizontal_whitespace(maybe_previous, true),
+			statements.end(),
+		),
 	};
 
 	Fix {

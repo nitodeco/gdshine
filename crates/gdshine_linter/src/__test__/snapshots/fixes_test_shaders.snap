@@ -20,6 +20,14 @@ void fragment() {
 		continue;
 	}
 	ALBEDO = color; // keep this comment
+	if (strength > 0.5) {}
+	ROUGHNESS = 0.5;
+	if (strength > 0.5) {} else {}
+	while (strength > 2.0) {}
+	// keep this one too
+	if (strength > 1.0) {
+		discard; // and this
+	}
 	switch (int(strength)) {
 		case 0:
 			break;

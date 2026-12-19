@@ -2,7 +2,7 @@
 	"name": "gdshine",
 	"displayName": "gdshine",
 	"description": "Fast linter and formatter for Godot's shading language",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"publisher": "nitodeco",
 	"license": "MIT",
 	"repository": {

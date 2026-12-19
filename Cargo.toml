@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -13,10 +13,10 @@ repository = "https://github.com/nitodeco/gdshine"
 annotate-snippets = "=0.12.18"
 anstream = "=1.0.1"
 clap = { version = "=4.6.10", features = ["derive"] }
-gdshine_formatter = { path = "crates/gdshine_formatter", version = "=0.1.0" }
-gdshine_linter = { path = "crates/gdshine_linter", version = "=0.1.0" }
-gdshine_semantic = { path = "crates/gdshine_semantic", version = "=0.1.0" }
-gdshine_syntax = { path = "crates/gdshine_syntax", version = "=0.1.0" }
+gdshine_formatter = { path = "crates/gdshine_formatter", version = "=0.2.0" }
+gdshine_linter = { path = "crates/gdshine_linter", version = "=0.2.0" }
+gdshine_semantic = { path = "crates/gdshine_semantic", version = "=0.2.0" }
+gdshine_syntax = { path = "crates/gdshine_syntax", version = "=0.2.0" }
 ignore = "=0.4.35"
 lsp-server = "=0.10.0"
 lsp-types = "=0.97.0"

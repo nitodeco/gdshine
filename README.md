@@ -26,7 +26,7 @@ Binaries for macOS, Linux and Windows on x86-64 and ARM are on the [releases pag
 ### GitHub Actions
 
 ```yaml
-- uses: nitodeco/gdshine@v0
+- uses: nitodeco/gdshine@v0.2.0
   with:
     args: check # problems are annotated in pull requests; use `format --check` to check formatting
 ```
@@ -130,7 +130,7 @@ ignore = ["unused-variable"]
 
 ## Performance
 
-On an Apple M1 Pro, gdshine compile checks and lints 600 shaders (51,600 lines) in about 27 ms cold (8 ms cached) and verifies their formatting in about 16 ms cold (8 ms cached), using about 9 MB of memory cold (4.5 MB cached). The release binary is about 2.5 MB.
+On an Apple M1 Pro, gdshine compile checks and lints 600 shaders (51,600 lines) in about 30 ms cold (9 ms cached) and verifies their formatting in about 17 ms cold (8 ms cached), using about 9 MB of memory cold (4.5 MB cached). The release binary is about 2.6 MB.
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 

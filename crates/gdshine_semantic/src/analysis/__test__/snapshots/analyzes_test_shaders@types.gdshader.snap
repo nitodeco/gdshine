@@ -1,0 +1,20 @@
+---
+source: crates/gdshine_semantic/src/analysis/mod.test.rs
+expression: "analysis_report(&text, Options::default())"
+input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/types.gdshader
+---
+9: TypeMismatch: Invalid assignment of 'int' to 'float'.
+10: TypeMismatch: Invalid arguments to operator '+': 'float, int'.
+12: InvalidCall: Invalid arguments for the built-in function: "vec2(float,float,float)".
+13: TypeMismatch: Invalid arguments to operator '<': 'int, float'.
+15: TypeMismatch: Invalid arguments to unary operator '-': mat3.
+16: TypeMismatch: Invalid argument to ternary operator: 'bool, float, int'.
+17: TypeMismatch: Invalid assignment of 'int' to 'float'.
+18: InvalidMember: Invalid member for 'Light' expression: '.power'.
+19: InvalidMember: Cannot combine symbols from different sets in expression '.xq'.
+20: InvalidMember: Invalid member for 'vec3' expression: '.xyzw'.
+21: TypeMismatch: Array size mismatch. Expected 2 elements (found 3).
+22: InvalidIndex: Index [2] out of range [0..1].
+23: InvalidIndex: Index [3] out of range [0..2].
+25: TypeMismatch: Invalid assignment of 'int' to 'float'.
+26: TypeMismatch: Expected a boolean expression.

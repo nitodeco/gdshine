@@ -1,0 +1,11 @@
+---
+source: crates/gdshine_semantic/src/analysis/mod.test.rs
+expression: "analysis_report(&text, Options::default())"
+input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/names.gdshader
+---
+5: Redefinition: Redefinition of 'PI'.
+8: UndefinedName: Unknown identifier in expression: 'missing'.
+12: Redefinition: Redefinition of 'strength'.
+13: UndefinedName: No matching function found for: 'undefined_call'.
+22: Redefinition: Redefinition of 'a'.
+23: UndefinedName: SCREEN_TEXTURE has been removed in favor of using hint_screen_texture with a uniform. To continue with minimal code changes add 'uniform sampler2D SCREEN_TEXTURE : hint_screen_texture, filter_linear_mipmap;' near the top of your shader.

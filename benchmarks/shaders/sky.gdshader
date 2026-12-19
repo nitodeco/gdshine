@@ -17,7 +17,6 @@ uniform sampler2D star_texture : source_color, filter_linear_mipmap;
 
 const int PRIMARY_STEPS = 16;
 const int LIGHT_STEPS = 8;
-const float PI = 3.14159265;
 
 vec2 ray_sphere_intersection(vec3 origin, vec3 direction, float radius) {
 	float b = dot(origin, direction);

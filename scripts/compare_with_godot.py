@@ -96,6 +96,7 @@ def main():
     parser.add_argument("--godot", required=True)
     parser.add_argument("--gdshine", default=str(REPOSITORY_ROOT / "target/release/gdshine"))
     parser.add_argument("--verbose", action="store_true", help="list every disagreement")
+    parser.add_argument("--lines", action="store_true", help="also list errors both report on different lines")
     parser.add_argument("directories", nargs="+", type=Path)
     arguments = parser.parse_args()
 
@@ -108,12 +109,15 @@ def main():
     agreements = 0
     same_line = 0
     disagreements = []
+    line_mismatches = []
     for shader, godot_error in godot.items():
         gdshine_error = gdshine.get(shader)
         if (godot_error is None) == (gdshine_error is None):
             agreements += 1
             if godot_error is None or godot_error[0] == gdshine_error[0]:
                 same_line += 1
+            else:
+                line_mismatches.append((shader, godot_error, gdshine_error))
         else:
             disagreements.append((shader, godot_error, gdshine_error))
 
@@ -122,6 +126,8 @@ def main():
     print(f"agree on {agreements} ({agreements * 100 // max(len(godot), 1)}%), same first error line on {same_line}")
     for shader, godot_error, gdshine_error in disagreements if arguments.verbose else disagreements[:20]:
         print(f"\n{shader}\n  godot:   {godot_error}\n  gdshine: {gdshine_error}")
+    for shader, godot_error, gdshine_error in line_mismatches if arguments.lines else []:
+        print(f"\n{shader} (different line)\n  godot:   {godot_error}\n  gdshine: {gdshine_error}")
 
     sys.exit(1 if disagreements else 0)
 

@@ -48,7 +48,7 @@ fn finds_nothing_in_clean_shaders() {
 
 #[test]
 fn rule_names_round_trip() {
-	for rule in Rule::ALL {
+	for rule in Rule::all() {
 		assert_eq!(Rule::from_name(rule.name()), Some(rule));
 	}
 }

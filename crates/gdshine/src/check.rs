@@ -1,13 +1,14 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use gdshine_linter::{Diagnostic, Rule};
+use gdshine_linter::{Diagnostic, Rule, Source};
 use gdshine_syntax::SyntaxError;
 use rayon::prelude::*;
 
 use crate::diagnostics::{Problem, plural, render_problems};
+use crate::includes::{self, FileIncludes};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 
 #[derive(Args)]
@@ -25,12 +26,19 @@ enum CheckOutcome {
 	Unreadable(std::io::Error),
 }
 
-/// Parses a shader and, if it has no syntax errors, lints it with the enabled rules.
-fn check_source(source: String, enabled_rules: &[Rule]) -> CheckOutcome {
+/// Parses a shader and, if it has no syntax errors, checks it with the enabled rules.
+fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOutcome {
 	let parsed = gdshine_syntax::parse(&source);
 	let syntax_errors = parsed.errors().to_vec();
 	let diagnostics = if syntax_errors.is_empty() {
-		gdshine_linter::lint(&parsed.syntax())
+		let name = includes::shader_name(path);
+		let shader = Source {
+			name: &name,
+			text: &source,
+			resolver: &FileIncludes,
+			is_include: includes::is_include(path),
+		};
+		gdshine_linter::check(&parsed.syntax(), &shader)
 			.into_iter()
 			.filter(|diagnostic| enabled_rules.contains(&diagnostic.rule))
 			.collect()
@@ -60,7 +68,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 		.into_par_iter()
 		.map(|path| {
 			let outcome = match fs::read_to_string(&path) {
-				Ok(source) => check_source(source, &enabled_rules),
+				Ok(source) => check_source(&path, source, &enabled_rules),
 				Err(error) => CheckOutcome::Unreadable(error),
 			};
 			(path, outcome)

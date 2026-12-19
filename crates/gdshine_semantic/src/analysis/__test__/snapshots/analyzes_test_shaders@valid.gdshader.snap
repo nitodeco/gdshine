@@ -1,0 +1,6 @@
+---
+source: crates/gdshine_semantic/src/analysis/mod.test.rs
+expression: "analysis_report(&text, Options::default())"
+input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/valid.gdshader
+---
+

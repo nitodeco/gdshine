@@ -30,8 +30,7 @@ pub struct LintConfig {
 impl Config {
 	/// The rules to run: all of them except the ignored ones.
 	pub fn enabled_rules(&self) -> Vec<Rule> {
-		Rule::ALL
-			.into_iter()
+		Rule::all()
 			.filter(|rule| !self.lint.ignore.iter().any(|name| name == rule.name()))
 			.collect()
 	}

@@ -3,6 +3,7 @@ mod config;
 mod diagnostics;
 mod files;
 mod format;
+mod includes;
 
 use std::process::ExitCode;
 

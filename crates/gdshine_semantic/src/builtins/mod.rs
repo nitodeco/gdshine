@@ -6,6 +6,9 @@ pub use generated::{
 	BUILTIN_FUNCTIONS, FRAGMENT_ONLY_FUNCTIONS, GODOT_VERSION, HINTS, OUT_ARGUMENTS, RESERVED_WORDS, SHADER_TYPES,
 };
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use crate::types::DataType;
 
 /// A shader type such as `spatial`, with what its stages provide.
@@ -121,11 +124,27 @@ impl StageInfo {
 	}
 }
 
-/// The overloads of a built-in function.
-pub fn builtin_function_overloads(name: &str) -> impl Iterator<Item = &'static BuiltinFunction> {
+/// The global overloads of every built-in function, by name.
+static OVERLOADS_BY_NAME: LazyLock<HashMap<&'static str, Vec<&'static BuiltinFunction>>> = LazyLock::new(|| {
 	BUILTIN_FUNCTIONS
 		.iter()
-		.filter(move |function| function.name == name && function.tag == FunctionTag::Global)
+		.filter(|function| function.tag == FunctionTag::Global)
+		.fold(HashMap::new(), |mut overloads_by_name, function| {
+			overloads_by_name
+				.entry(function.name)
+				.or_insert_with(Vec::new)
+				.push(function);
+			overloads_by_name
+		})
+});
+
+/// The overloads of a built-in function.
+pub fn builtin_function_overloads(name: &str) -> impl Iterator<Item = &'static BuiltinFunction> {
+	OVERLOADS_BY_NAME
+		.get(name)
+		.map_or(&[][..], Vec::as_slice)
+		.iter()
+		.copied()
 }
 
 #[must_use]

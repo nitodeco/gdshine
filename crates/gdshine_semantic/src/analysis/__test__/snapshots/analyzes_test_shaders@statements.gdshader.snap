@@ -1,0 +1,26 @@
+---
+source: crates/gdshine_semantic/src/analysis/mod.test.rs
+expression: "analysis_report(&text, Options::default())"
+input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/statements.gdshader
+---
+2: InvalidRenderMode: Duplicated render mode: 'unshaded'.
+2: InvalidRenderMode: Redefinition of render mode: 'blend_add'. The 'blend' mode has already been set to 'blend_mix'.
+2: InvalidRenderMode: Invalid render mode: 'bogus'.
+5: InvalidHint: Hint 'color_conversion_disabled' should be preceded by 'source_color'.
+6: InvalidHint: This hint is only for sampler types.
+7: InvalidDeclaration: Setting default values to uniform arrays is not supported.
+8: InvalidDeclaration: Varying with integer data type must be declared with `flat` interpolation qualifier.
+14: MissingReturn: Expected at least one 'return' statement in a non-void function.
+17: Recursion: Recursion is not allowed.
+24: InvalidDeclaration: Function 'vertex' expects no arguments.
+25: InvalidStatement: 'discard' cannot be used within the 'vertex' processor function.
+26: InvalidStatement: 'continue' is not allowed outside of a loop.
+27: InvalidCall: A constant value cannot be passed for the 'out' parameter.
+28: InvalidAssignment: Constants cannot be modified.
+29: InvalidAssignment: Assignment to uniform.
+30: InvalidCall: 'dFdx' cannot be used within the 'vertex' processor function.
+31: MagicPositionWrite: You are attempting to assign the VERTEX position in model space to the vertex POSITION in clip space. The definition of clip space changed in version 4.3, so if this code was written prior to 4.3, it will not continue to work. Consider specifying the clip space z-component directly i.e. use `vec4(VERTEX.xy, 1.0, 1.0)`.
+39: InvalidStatement: Duplicated case label: 1.
+43: FloatComparison: Direct floating-point comparison (this may not evaluate to `true` as you expect). Instead, use `abs(a - b) < 0.0001` for an approximate but predictable comparison.
+45: InvalidAssignment: Swizzling assignment contains duplicates.
+46: TypeMismatch: 'void' function cannot return a value.

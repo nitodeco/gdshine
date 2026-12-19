@@ -1,19 +1,39 @@
 //! Finds likely bugs in Godot shaders.
 
 mod rules;
+mod semantic;
 mod syntax;
 mod trivia;
 
+pub use gdshine_semantic::preprocessor::{IncludeResolver, NoIncludes};
 use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use trivia::Trivia;
 
 /// A check the linter runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Rule {
+	DeviceLimitExceeded,
 	DivisionByZero,
+	FloatComparison,
+	InvalidAssignment,
+	InvalidCall,
+	InvalidDeclaration,
+	InvalidHint,
+	InvalidIndex,
 	InvalidMathArgument,
+	InvalidMember,
+	InvalidRenderMode,
+	InvalidShaderType,
+	InvalidStatement,
+	MagicPositionWrite,
+	MissingReturn,
+	PreprocessorError,
+	Recursion,
+	Redefinition,
 	SelfAssignment,
 	SmoothstepEqualEdges,
+	TypeMismatch,
+	UndefinedName,
 	UnreachableCode,
 	UnusedConstant,
 	UnusedFunction,
@@ -23,42 +43,83 @@ pub enum Rule {
 	UnusedVarying,
 }
 
+/// Every rule with its name, used in configuration, suppression comments and output.
+const NAME_BY_RULE: [(Rule, &str); 29] = [
+	(Rule::DeviceLimitExceeded, "device-limit-exceeded"),
+	(Rule::DivisionByZero, "division-by-zero"),
+	(Rule::FloatComparison, "float-comparison"),
+	(Rule::InvalidAssignment, "invalid-assignment"),
+	(Rule::InvalidCall, "invalid-call"),
+	(Rule::InvalidDeclaration, "invalid-declaration"),
+	(Rule::InvalidHint, "invalid-hint"),
+	(Rule::InvalidIndex, "invalid-index"),
+	(Rule::InvalidMathArgument, "invalid-math-argument"),
+	(Rule::InvalidMember, "invalid-member"),
+	(Rule::InvalidRenderMode, "invalid-render-mode"),
+	(Rule::InvalidShaderType, "invalid-shader-type"),
+	(Rule::InvalidStatement, "invalid-statement"),
+	(Rule::MagicPositionWrite, "magic-position-write"),
+	(Rule::MissingReturn, "missing-return"),
+	(Rule::PreprocessorError, "preprocessor-error"),
+	(Rule::Recursion, "recursion"),
+	(Rule::Redefinition, "redefinition"),
+	(Rule::SelfAssignment, "self-assignment"),
+	(Rule::SmoothstepEqualEdges, "smoothstep-equal-edges"),
+	(Rule::TypeMismatch, "type-mismatch"),
+	(Rule::UndefinedName, "undefined-name"),
+	(Rule::UnreachableCode, "unreachable-code"),
+	(Rule::UnusedConstant, "unused-constant"),
+	(Rule::UnusedFunction, "unused-function"),
+	(Rule::UnusedStruct, "unused-struct"),
+	(Rule::UnusedUniform, "unused-uniform"),
+	(Rule::UnusedVariable, "unused-variable"),
+	(Rule::UnusedVarying, "unused-varying"),
+];
+
 impl Rule {
-	pub const ALL: [Rule; 11] = [
-		Rule::DivisionByZero,
-		Rule::InvalidMathArgument,
-		Rule::SelfAssignment,
-		Rule::SmoothstepEqualEdges,
-		Rule::UnreachableCode,
-		Rule::UnusedConstant,
-		Rule::UnusedFunction,
-		Rule::UnusedStruct,
-		Rule::UnusedUniform,
-		Rule::UnusedVariable,
-		Rule::UnusedVarying,
-	];
+	/// Every rule, sorted by name.
+	pub fn all() -> impl Iterator<Item = Rule> {
+		NAME_BY_RULE.iter().map(|(rule, _)| *rule)
+	}
 
 	/// The name used in configuration, suppression comments and output.
 	#[must_use]
 	pub fn name(self) -> &'static str {
-		match self {
-			Rule::DivisionByZero => "division-by-zero",
-			Rule::InvalidMathArgument => "invalid-math-argument",
-			Rule::SelfAssignment => "self-assignment",
-			Rule::SmoothstepEqualEdges => "smoothstep-equal-edges",
-			Rule::UnreachableCode => "unreachable-code",
-			Rule::UnusedConstant => "unused-constant",
-			Rule::UnusedFunction => "unused-function",
-			Rule::UnusedStruct => "unused-struct",
-			Rule::UnusedUniform => "unused-uniform",
-			Rule::UnusedVariable => "unused-variable",
-			Rule::UnusedVarying => "unused-varying",
-		}
+		NAME_BY_RULE
+			.iter()
+			.find(|(rule, _)| *rule == self)
+			.map_or("", |(_, name)| name)
 	}
 
 	#[must_use]
 	pub fn from_name(name: &str) -> Option<Rule> {
-		Rule::ALL.into_iter().find(|rule| rule.name() == name)
+		NAME_BY_RULE
+			.iter()
+			.find(|(_, rule_name)| *rule_name == name)
+			.map(|(rule, _)| *rule)
+	}
+
+	/// Whether Godot would refuse to compile a shader with this problem.
+	#[must_use]
+	pub fn is_error(self) -> bool {
+		matches!(
+			self,
+			Rule::InvalidAssignment
+				| Rule::InvalidCall
+				| Rule::InvalidDeclaration
+				| Rule::InvalidHint
+				| Rule::InvalidIndex
+				| Rule::InvalidMember
+				| Rule::InvalidRenderMode
+				| Rule::InvalidShaderType
+				| Rule::InvalidStatement
+				| Rule::MissingReturn
+				| Rule::PreprocessorError
+				| Rule::Recursion
+				| Rule::Redefinition
+				| Rule::TypeMismatch
+				| Rule::UndefinedName
+		)
 	}
 }
 
@@ -80,12 +141,51 @@ impl Diagnostic {
 	}
 }
 
-/// Runs every rule over a parsed shader. Diagnostics are sorted by position.
+/// What [`check`] needs besides the syntax tree to run Godot's compile-time checks.
+pub struct Source<'a> {
+	/// Identifies the shader to the include resolver, such as its canonical path.
+	pub name: &'a str,
+	pub text: &'a str,
+	pub resolver: &'a dyn IncludeResolver,
+	/// Whether the shader is an include file, which has no `shader_type` of its own.
+	pub is_include: bool,
+}
+
+/// Runs the lint rules over a parsed shader. Diagnostics are sorted by position.
 ///
 /// A `// gdshine-ignore` comment suppresses diagnostics on the next line, or on its own line when it follows code.
 /// `// gdshine-ignore: rule-a, rule-b` suppresses only those rules.
 #[must_use]
 pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
+	let trivia = Trivia::scan(root.green());
+	let mut diagnostics = lint_rules(root, &trivia);
+	finish(root, &trivia, &mut diagnostics);
+	diagnostics
+}
+
+/// Runs the lint rules and Godot's compile-time checks over a parsed shader. Diagnostics are sorted by position, and
+/// suppressed like [`lint`]'s.
+#[must_use]
+pub fn check(root: &SyntaxNode, source: &Source<'_>) -> Vec<Diagnostic> {
+	let trivia = Trivia::scan(root.green());
+	let mut diagnostics = lint_rules(root, &trivia);
+	diagnostics.extend(semantic::analyze(
+		root,
+		source.name,
+		source.text,
+		source.resolver,
+		source.is_include,
+	));
+	finish(root, &trivia, &mut diagnostics);
+	diagnostics
+}
+
+fn finish(root: &SyntaxNode, trivia: &Trivia, diagnostics: &mut Vec<Diagnostic>) {
+	trivia.remove_suppressed(root, diagnostics);
+	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
+}
+
+fn lint_rules(root: &SyntaxNode, trivia: &Trivia) -> Vec<Diagnostic> {
 	let mut diagnostics = Vec::new();
 	let mut unused_variables = rules::unused_variable::UnusedVariables::default();
 	let mut unused_globals = rules::unused_global::UnusedGlobals::default();
@@ -109,12 +209,8 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 		}
 	}
 
-	let trivia = Trivia::scan(root.green());
 	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
-	unused_globals.finish(&trivia, &mut diagnostics);
-
-	trivia.remove_suppressed(root, &mut diagnostics);
-	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
+	unused_globals.finish(trivia, &mut diagnostics);
 	diagnostics
 }
 

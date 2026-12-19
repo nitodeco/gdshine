@@ -8,7 +8,7 @@ uniform sampler2D splat_map : hint_default_white, filter_linear;
 uniform sampler2DArray albedo_layers : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2DArray normal_layers : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float height_scale : hint_range(0.0, 500.0) = 120.0;
-uniform float layer_scales[4] = {0.25, 0.1, 0.05, 0.5};
+const float LAYER_SCALES[4] = {0.25, 0.1, 0.05, 0.5};
 uniform float blend_sharpness : hint_range(1.0, 32.0) = 8.0;
 uniform float slope_start : hint_range(0.0, 1.0) = 0.6;
 uniform float slope_end : hint_range(0.0, 1.0) = 0.8;
@@ -47,7 +47,7 @@ void vertex() {
 }
 
 Layer sample_layer(int index, vec2 world_uv) {
-	vec3 uvw = vec3(world_uv * layer_scales[index], float(index));
+	vec3 uvw = vec3(world_uv * LAYER_SCALES[index], float(index));
 	Layer layer;
 	layer.albedo = texture(albedo_layers, uvw).rgb;
 	layer.normal = texture(normal_layers, uvw).rgb;

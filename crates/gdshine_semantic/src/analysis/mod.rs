@@ -1,0 +1,483 @@
+//! Name resolution, type checking and declaration checks, mirroring Godot's shader compiler.
+//!
+//! The analyzer reports what Godot would reject, with Godot's messages. Anything it can't work out gets an unknown
+//! type, which never causes a diagnostic: a missed error is better than a false one.
+
+mod declarations;
+mod expressions;
+mod statements;
+mod ty;
+
+use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap as HashMap;
+
+use crate::builtins::{
+	BuiltinVariable, CONSTANTS_STAGE, GLOBAL_STAGE, SHADER_TYPES, ShaderTypeInfo, StageFunction, StageInfo,
+};
+use ty::{Access, Literal, Ty};
+
+/// What a semantic diagnostic is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Check {
+	/// A name that refers to nothing.
+	UndefinedName,
+	/// Operands, conditions or initializers of the wrong type.
+	TypeMismatch,
+	/// A call that matches no function.
+	InvalidCall,
+	/// A write to something that can't be written.
+	InvalidAssignment,
+	/// A member or swizzle that doesn't exist.
+	InvalidMember,
+	/// An index of the wrong type or out of range.
+	InvalidIndex,
+	/// A name declared twice.
+	Redefinition,
+	/// An invalid or conflicting render or stencil mode.
+	InvalidRenderMode,
+	/// A uniform hint that doesn't fit its uniform.
+	InvalidHint,
+	/// A non-void function without a `return`.
+	MissingReturn,
+	/// A function that calls itself.
+	Recursion,
+	/// A missing or unknown `shader_type`.
+	InvalidShaderType,
+	/// A statement used where Godot doesn't allow it.
+	InvalidStatement,
+	/// A declaration Godot rejects, such as a constant without a value.
+	InvalidDeclaration,
+	/// A direct comparison of two floats.
+	FloatComparison,
+	/// `POSITION = vec4(VERTEX, ...)`, which changed meaning in Godot 4.3.
+	MagicPositionWrite,
+	/// More uniform data than a uniform buffer holds.
+	DeviceLimitExceeded,
+}
+
+impl Check {
+	/// Whether Godot reports this as a warning rather than an error.
+	#[must_use]
+	pub fn is_warning(self) -> bool {
+		matches!(
+			self,
+			Check::FloatComparison | Check::MagicPositionWrite | Check::DeviceLimitExceeded
+		)
+	}
+}
+
+/// A problem the analyzer found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+	pub check: Check,
+	pub message: String,
+	pub range: TextRange,
+}
+
+/// How to analyze a file.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+	/// Whether the file is an include file, which has no `shader_type` and sees the built-ins of every shader type.
+	pub is_include: bool,
+	/// Whether names may come from somewhere the analyzer can't see, such as an include that couldn't be read. Unknown
+	/// names are then not reported.
+	pub has_hidden_names: bool,
+}
+
+/// Analyzes a parsed shader. Diagnostics are sorted by position.
+#[must_use]
+pub fn analyze(root: &SyntaxNode, options: Options) -> Vec<Diagnostic> {
+	let mut analyzer = Analyzer::new(options);
+	analyzer.root(root);
+	let mut diagnostics = analyzer.diagnostics;
+	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.check));
+	diagnostics
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlobalKind {
+	Uniform,
+	Varying,
+	Constant,
+}
+
+#[derive(Debug, Clone)]
+struct Global {
+	kind: GlobalKind,
+	ty: Ty,
+	maybe_literal: Option<Literal>,
+}
+
+#[derive(Debug, Clone)]
+struct Local {
+	ty: Ty,
+	access: Access,
+	maybe_literal: Option<Literal>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Qualifier {
+	In,
+	Out,
+	Inout,
+}
+
+#[derive(Debug, Clone)]
+struct Parameter {
+	ty: Ty,
+	qualifier: Qualifier,
+}
+
+#[derive(Debug, Clone)]
+struct Function {
+	return_ty: Ty,
+	parameters: Vec<Parameter>,
+}
+
+/// The function whose body is being analyzed.
+#[derive(Debug)]
+struct FunctionContext {
+	name: String,
+	function: Function,
+	/// The stage, when the function is one Godot calls, such as `fragment`.
+	maybe_stage: Option<&'static StageInfo>,
+}
+
+struct Analyzer {
+	options: Options,
+	maybe_shader_type: Option<&'static ShaderTypeInfo>,
+	structs: HashMap<String, Vec<(String, Ty)>>,
+	globals: HashMap<String, Global>,
+	functions: HashMap<String, Rc<Vec<Function>>>,
+	scopes: Vec<HashMap<String, Local>>,
+	maybe_function: Option<FunctionContext>,
+	loop_depth: usize,
+	switch_depth: usize,
+	/// Render and stencil modes set so far: whether it is a stencil mode, the mode, and the text that set it.
+	defined_modes: Vec<(bool, &'static str, String)>,
+	uniform_buffer_size: u64,
+	maybe_uniform_buffer_exceeded_range: Option<TextRange>,
+	/// The stages whose built-ins the code being analyzed sees.
+	visible_stages: Vec<&'static StageInfo>,
+	/// The type of every expression analyzed so far, for checks that look at operands after the fact.
+	expression_types: HashMap<TextRange, Ty>,
+	diagnostics: Vec<Diagnostic>,
+}
+
+/// The size of a uniform buffer Godot assumes when it warns about exceeding it.
+const MAX_UNIFORM_BUFFER_SIZE: u64 = 65_536;
+
+impl Analyzer {
+	fn new(options: Options) -> Self {
+		Self {
+			options,
+			maybe_shader_type: None,
+			structs: HashMap::default(),
+			globals: HashMap::default(),
+			functions: HashMap::default(),
+			scopes: Vec::new(),
+			maybe_function: None,
+			loop_depth: 0,
+			switch_depth: 0,
+			defined_modes: Vec::new(),
+			uniform_buffer_size: 0,
+			maybe_uniform_buffer_exceeded_range: None,
+			expression_types: HashMap::default(),
+			visible_stages: Vec::new(),
+			diagnostics: Vec::new(),
+		}
+	}
+
+	fn report(&mut self, check: Check, message: impl Into<String>, range: TextRange) {
+		self.diagnostics.push(Diagnostic {
+			check,
+			message: message.into(),
+			range,
+		});
+	}
+
+	/// Whether unknown names are reported: only when every name the shader can see is known.
+	fn reports_unknown_names(&self) -> bool {
+		!self.options.has_hidden_names && !self.options.is_include && self.maybe_shader_type.is_some()
+	}
+
+	fn root(&mut self, root: &SyntaxNode) {
+		let maybe_shader_type_declaration = root.children().find(|child| child.kind() == SyntaxKind::ShaderTypeDecl);
+		match maybe_shader_type_declaration {
+			Some(declaration) => self.shader_type(&declaration),
+			None if !self.options.is_include && root.children().next().is_some() => {
+				let range = TextRange::empty(root.text_range().start());
+				self.report(
+					Check::InvalidShaderType,
+					format!(
+						"Expected 'shader_type' at the beginning of shader. Valid types are: {}.",
+						valid_shader_types()
+					),
+					range,
+				);
+			}
+			None => {}
+		}
+
+		self.update_visible_stages();
+		for item in root.children() {
+			match item.kind() {
+				SyntaxKind::RenderModeDecl => self.modes(&item, false),
+				SyntaxKind::StencilModeDecl => self.modes(&item, true),
+				SyntaxKind::UniformDecl => self.uniform(&item),
+				SyntaxKind::VaryingDecl => self.varying(&item),
+				SyntaxKind::StructDef => self.struct_definition(&item),
+				SyntaxKind::VarDecl => self.global_constant(&item),
+				SyntaxKind::FnDef => self.function(&item),
+				_ => {}
+			}
+		}
+
+		self.finish_uniform_buffer();
+	}
+
+	fn shader_type(&mut self, declaration: &SyntaxNode) {
+		let Some(name) = first_token(declaration, SyntaxKind::Ident) else {
+			return;
+		};
+
+		self.maybe_shader_type = ShaderTypeInfo::find(name.text());
+		if self.maybe_shader_type.is_none() {
+			self.report(
+				Check::InvalidShaderType,
+				format!("Invalid shader type. Valid types are: {}.", valid_shader_types()),
+				name.text_range(),
+			);
+		}
+	}
+
+	/// The shader types whose built-ins are visible: the declared one, or all of them in an include file.
+	fn visible_shader_types(&self) -> Vec<&'static ShaderTypeInfo> {
+		match self.maybe_shader_type {
+			Some(shader_type) => vec![shader_type],
+			None => SHADER_TYPES.iter().collect(),
+		}
+	}
+
+	/// The stages whose built-ins the code being analyzed sees.
+	fn compute_visible_stages(&self) -> Vec<&'static StageInfo> {
+		let maybe_function_name = self.maybe_function.as_ref().map(|context| context.name.as_str());
+		self.visible_shader_types()
+			.into_iter()
+			.flat_map(|shader_type| shader_type.stages.iter())
+			.filter(|stage| {
+				stage.name == GLOBAL_STAGE
+					|| stage.name == CONSTANTS_STAGE
+					|| (stage.is_main && maybe_function_name == Some(stage.name))
+			})
+			.collect()
+	}
+
+	/// Updates which stages' built-ins are visible, after entering or leaving a function or setting the shader type.
+	fn update_visible_stages(&mut self) {
+		self.visible_stages = self.compute_visible_stages();
+	}
+
+	fn builtin_variable(&self, name: &str) -> Option<&'static BuiltinVariable> {
+		self.visible_stages.iter().find_map(|stage| stage.variable(name))
+	}
+
+	/// A stage function such as `texture_sdf`. Helper functions may be called from any stage, so they see them all.
+	fn stage_function(&self, name: &str) -> Option<&'static StageFunction> {
+		let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
+		if let Some(stage) = maybe_stage {
+			return stage.function(name);
+		}
+
+		self.visible_shader_types()
+			.into_iter()
+			.flat_map(|shader_type| shader_type.stages.iter())
+			.find_map(|stage| stage.function(name))
+	}
+
+	/// Whether `name` is any built-in variable of the shader type, which globals may not reuse.
+	fn is_any_builtin_variable(&self, name: &str) -> bool {
+		self.maybe_shader_type
+			.is_some_and(|shader_type| shader_type.stages.iter().any(|stage| stage.variable(name).is_some()))
+	}
+
+	fn lookup_local(&self, name: &str) -> Option<&Local> {
+		self.scopes.iter().rev().find_map(|scope| scope.get(name))
+	}
+
+	fn push_scope(&mut self) {
+		self.scopes.push(HashMap::default());
+	}
+
+	fn pop_scope(&mut self) {
+		self.scopes.pop();
+	}
+
+	/// Declares a local variable or parameter, reporting a clash with the current scope, a global or a built-in.
+	fn declare_local(&mut self, name: &SyntaxToken, local: Local) {
+		let text = name.text();
+		let is_redefinition = self.scopes.last().is_some_and(|scope| scope.contains_key(text))
+			|| self.globals.contains_key(text)
+			|| self.builtin_variable(text).is_some();
+		if is_redefinition {
+			self.report(
+				Check::Redefinition,
+				format!("Redefinition of '{text}'."),
+				name.text_range(),
+			);
+		}
+
+		if let Some(scope) = self.scopes.last_mut() {
+			scope.insert(text.to_owned(), local);
+		}
+	}
+
+	/// Reports a global name that is already taken by another global, struct, function or built-in.
+	fn check_global_name(&mut self, name: &SyntaxToken) -> bool {
+		let text = name.text();
+		let is_taken = self.globals.contains_key(text)
+			|| self.structs.contains_key(text)
+			|| self.functions.contains_key(text)
+			|| self.is_any_builtin_variable(text);
+		if is_taken {
+			self.report(
+				Check::Redefinition,
+				format!("Redefinition of '{text}'."),
+				name.text_range(),
+			);
+		}
+
+		!is_taken
+	}
+
+	/// The type a `TypeRef` names, with any array size written on it.
+	fn type_reference(&mut self, type_reference: &SyntaxNode) -> Ty {
+		let Some(name) = first_token(type_reference, SyntaxKind::Ident) else {
+			return Ty::UNKNOWN;
+		};
+
+		let base = if let Some(data_type) = crate::types::DataType::from_name(name.text()) {
+			Ty::data(data_type)
+		} else if self.structs.contains_key(name.text()) {
+			Ty {
+				base: ty::Base::Struct(name.text().to_owned()),
+				maybe_array: None,
+			}
+		} else {
+			if self.reports_unknown_names() {
+				self.report(
+					Check::UndefinedName,
+					format!("Unknown identifier in expression: '{}'.", name.text()),
+					name.text_range(),
+				);
+			}
+			return Ty::UNKNOWN;
+		};
+
+		match child(type_reference, SyntaxKind::ArraySize) {
+			Some(size) => {
+				let array_size = self.array_size(&size);
+				base.with_array(Some(array_size))
+			}
+			None => base,
+		}
+	}
+
+	/// The length written in an `ArraySize`, `[]` giving an unknown length to take from the initializer.
+	fn array_size(&mut self, size: &SyntaxNode) -> ty::ArraySize {
+		let Some(expression) = size.children().next() else {
+			return ty::ArraySize::Unknown;
+		};
+
+		let value = self.expression(&expression);
+		let maybe_length = value
+			.maybe_literal
+			.and_then(Literal::as_integer)
+			.or_else(|| self.constant_integer(&expression));
+		match maybe_length.and_then(|length| u32::try_from(length).ok()) {
+			Some(length) if length > 0 => ty::ArraySize::Known(length),
+			Some(_) => {
+				self.report_array_size(&expression);
+				ty::ArraySize::Unknown
+			}
+			None => {
+				let is_variable = expression.kind() == SyntaxKind::NameRef
+					&& matches!(value.access, Access::Variable | Access::Uniform);
+				if is_variable {
+					self.report_array_size(&expression);
+				}
+				ty::ArraySize::Unknown
+			}
+		}
+	}
+
+	fn report_array_size(&mut self, expression: &SyntaxNode) {
+		self.report(
+			Check::InvalidDeclaration,
+			"Expected a positive integer constant.",
+			expression.text_range(),
+		);
+	}
+
+	/// The value of a constant named by `expression`, such as `N` in `float a[N]`.
+	fn constant_integer(&self, expression: &SyntaxNode) -> Option<i64> {
+		if expression.kind() != SyntaxKind::NameRef {
+			return None;
+		}
+
+		let name = expression.first_token()?;
+		let maybe_literal = match self.lookup_local(name.text()) {
+			Some(local) => local.maybe_literal,
+			None => self
+				.globals
+				.get(name.text())
+				.filter(|global| global.kind == GlobalKind::Constant)
+				.and_then(|global| global.maybe_literal),
+		};
+		maybe_literal.and_then(Literal::as_integer)
+	}
+}
+
+fn valid_shader_types() -> String {
+	SHADER_TYPES
+		.iter()
+		.map(|shader_type| format!("'{}'", shader_type.name))
+		.collect::<Vec<_>>()
+		.join(", ")
+}
+
+fn first_token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
+	node.children_with_tokens()
+		.filter_map(rowan::NodeOrToken::into_token)
+		.find(|token| token.kind() == kind)
+}
+
+fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
+	first_token(node, kind).is_some()
+}
+
+fn child(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
+	node.children().find(|candidate| candidate.kind() == kind)
+}
+
+fn is_expression(kind: SyntaxKind) -> bool {
+	matches!(
+		kind,
+		SyntaxKind::Literal
+			| SyntaxKind::NameRef
+			| SyntaxKind::ParenExpr
+			| SyntaxKind::PrefixExpr
+			| SyntaxKind::PostfixExpr
+			| SyntaxKind::BinaryExpr
+			| SyntaxKind::TernaryExpr
+			| SyntaxKind::CallExpr
+			| SyntaxKind::IndexExpr
+			| SyntaxKind::FieldExpr
+	)
+}
+
+#[cfg(test)]
+#[path = "mod.test.rs"]
+mod tests;

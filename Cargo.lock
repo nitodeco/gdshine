@@ -245,6 +245,7 @@ dependencies = [
 name = "gdshine_linter"
 version = "0.0.0"
 dependencies = [
+ "gdshine_semantic",
  "gdshine_syntax",
  "insta",
  "rowan",
@@ -257,6 +258,7 @@ dependencies = [
  "gdshine_syntax",
  "insta",
  "rowan",
+ "rustc-hash",
 ]
 
 [[package]]

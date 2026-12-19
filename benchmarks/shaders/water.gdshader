@@ -27,8 +27,6 @@ uniform float refraction_strength : hint_range(0.0, 0.2) = 0.04;
 uniform float foam_threshold : hint_range(0.0, 2.0) = 0.4;
 group_uniforms;
 
-const float TAU = 6.283185307;
-
 varying vec3 world_position;
 varying float crest;
 

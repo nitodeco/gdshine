@@ -44,6 +44,8 @@ impl IncludeResolver for NoIncludes {
 pub struct SourceFile {
 	pub name: String,
 	pub text: String,
+	/// The file and range of the `#include` that brought this file in, or `None` for the shader itself.
+	pub maybe_included_at: Option<(usize, Range<usize>)>,
 }
 
 /// A piece of the output and where it came from.
@@ -83,6 +85,20 @@ pub struct SourceLocation {
 }
 
 impl Preprocessed {
+	/// The range in the shader itself that a location stands for: the location, or the `#include` that led to it.
+	#[must_use]
+	pub fn main_file_range(&self, location: &SourceLocation) -> Range<usize> {
+		let mut file = location.file;
+		let mut range = location.range.clone();
+		while let Some((including_file, include_range)) =
+			self.files.get(file).and_then(|source| source.maybe_included_at.clone())
+		{
+			file = including_file;
+			range = include_range;
+		}
+		range
+	}
+
 	/// Where a range of the output came from. A range that spans pieces from several places maps to where it starts.
 	#[must_use]
 	pub fn source_location(&self, output: Range<usize>) -> SourceLocation {
@@ -128,7 +144,7 @@ pub fn preprocess(name: &str, text: &str, resolver: &dyn IncludeResolver) -> Pre
 		include_depth: 0,
 	};
 	preprocessor.included.insert(name.to_owned());
-	preprocessor.file(name, text);
+	preprocessor.file(name, text, None);
 	preprocessor.output
 }
 
@@ -185,11 +201,12 @@ fn source_tokens(text: &str) -> Vec<SourceToken<'_>> {
 }
 
 impl Preprocessor<'_> {
-	fn file(&mut self, name: &str, text: &str) {
+	fn file(&mut self, name: &str, text: &str, maybe_included_at: Option<(usize, Range<usize>)>) {
 		let file = self.output.files.len();
 		self.output.files.push(SourceFile {
 			name: name.to_owned(),
 			text: text.to_owned(),
+			maybe_included_at,
 		});
 
 		let tokens = source_tokens(text);
@@ -213,15 +230,7 @@ impl Preprocessor<'_> {
 				continue;
 			}
 
-			if token.kind.is_trivia() {
-				self.emit_copy(
-					file,
-					token.range.clone(),
-					if token.text.contains('\n') { "\n" } else { " " },
-				);
-			} else {
-				self.emit_copy(file, token.range.clone(), token.text);
-			}
+			self.emit_copy(file, token.range.clone(), token.text);
 			index += 1;
 		}
 
@@ -407,7 +416,7 @@ impl Preprocessor<'_> {
 		let first_new_file = self.output.files.len();
 		let first_new_error = self.output.errors.len();
 		self.include_depth += 1;
-		self.file(&name, &text);
+		self.file(&name, &text, Some((file, range.clone())));
 		self.include_depth -= 1;
 
 		let new_errors = self.output.errors.split_off(first_new_error);
@@ -834,8 +843,8 @@ fn apply_binary(kind: SyntaxKind, left: i64, right: i64) -> Option<i64> {
 		SyntaxKind::Plus => left.checked_add(right)?,
 		SyntaxKind::Minus => left.checked_sub(right)?,
 		SyntaxKind::Star => left.checked_mul(right)?,
-		SyntaxKind::Slash => left.checked_div(right)?,
-		SyntaxKind::Percent => left.checked_rem(right)?,
+		SyntaxKind::Slash => left.checked_div(right).unwrap_or(0),
+		SyntaxKind::Percent => left.checked_rem(right).unwrap_or(0),
 		_ => return None,
 	};
 	Some(value)

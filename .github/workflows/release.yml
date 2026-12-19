@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds the binaries, publishes a GitHub release with them, and updates the Homebrew tap
-# and crates.io. Running the workflow by hand only builds, to try the release before tagging.
+# Pushing a tag such as v0.1.0 builds the binaries, the Godot add-on and the VS Code extension, publishes a GitHub
+# release with them, and updates the Homebrew tap, crates.io, and the VS Code Marketplace and Open VSX when their tokens
+# are set. Running the workflow by hand only builds, to try the release before tagging.
 on:
   push:
     tags: ["v*"]
@@ -73,10 +74,110 @@ jobs:
           path: upload/*
           if-no-files-found: error
 
+  godot-addon:
+    name: Package Godot add-on
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Package
+        run: |
+          package_root="gdshine-godot-addon"
+          mkdir -p "$package_root/addons"
+          cp -R editors/godot/addons/gdshine "$package_root/addons/"
+          cp LICENSE "$package_root/addons/gdshine/"
+          bin_dir="$package_root/addons/gdshine/bin"
+          while read -r target platform; do
+            mkdir -p "$bin_dir/$platform"
+            if [[ "$target" == *windows* ]]; then
+              unzip -q -o "artifacts/gdshine-$target.zip" gdshine.exe -d "$bin_dir/$platform"
+            else
+              tar -xzf "artifacts/gdshine-$target.tar.gz" -C "$bin_dir/$platform" gdshine
+            fi
+          done <<'TARGETS'
+          aarch64-apple-darwin macos-arm64
+          x86_64-apple-darwin macos-x86_64
+          aarch64-unknown-linux-musl linux-arm64
+          x86_64-unknown-linux-musl linux-x86_64
+          aarch64-pc-windows-msvc windows-arm64
+          x86_64-pc-windows-msvc windows-x86_64
+          TARGETS
+          zip -q -r gdshine-godot-addon.zip "$package_root"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gdshine-godot-addon
+          path: gdshine-godot-addon.zip
+          if-no-files-found: error
+
+  vscode:
+    name: Package VS Code extension
+    needs: build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: editors/vscode/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: editors/vscode/pnpm-lock.yaml
+
+      - name: Package
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cp ../../LICENSE .
+          artifacts="$GITHUB_WORKSPACE/artifacts"
+          mkdir -p "$GITHUB_WORKSPACE/vsix"
+          while read -r target vscode_targets; do
+            rm -rf bin
+            mkdir bin
+            if [[ "$target" == *windows* ]]; then
+              unzip -q -o "$artifacts/gdshine-$target.zip" gdshine.exe -d bin
+            else
+              tar -xzf "$artifacts/gdshine-$target.tar.gz" -C bin gdshine
+            fi
+            for vscode_target in $vscode_targets; do
+              pnpm exec vsce package --no-dependencies --target "$vscode_target" --out "$GITHUB_WORKSPACE/vsix/gdshine-$vscode_target.vsix"
+            done
+          done <<'TARGETS'
+          aarch64-apple-darwin darwin-arm64
+          x86_64-apple-darwin darwin-x64
+          aarch64-unknown-linux-musl linux-arm64 alpine-arm64
+          x86_64-unknown-linux-musl linux-x64 alpine-x64
+          aarch64-pc-windows-msvc win32-arm64
+          x86_64-pc-windows-msvc win32-x64
+          TARGETS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gdshine-vscode
+          path: vsix/*.vsix
+          if-no-files-found: error
+
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, godot-addon, vscode]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,3 +250,45 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --workspace --locked
+
+  vscode-publish:
+    name: Publish VS Code extension
+    needs: release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: gdshine-vscode
+          path: vsix
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: editors/vscode/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: editors/vscode/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Publish to the Visual Studio Marketplace
+        if: env.VSCE_PAT != ''
+        run: pnpm exec vsce publish --packagePath "$GITHUB_WORKSPACE"/vsix/*.vsix
+
+      - name: Publish to Open VSX
+        if: env.OVSX_PAT != ''
+        run: |
+          for vsix in "$GITHUB_WORKSPACE"/vsix/*.vsix; do
+            pnpm exec ovsx publish "$vsix" --pat "$OVSX_PAT"
+          done

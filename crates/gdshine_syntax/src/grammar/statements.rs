@@ -119,16 +119,24 @@ fn for_statement(parser: &mut Parser) {
 	}
 
 	if !parser.at(Semicolon) {
-		expression(parser);
+		expression_list(parser);
 	}
 	parser.expect(Semicolon);
 
 	if !parser.at(RParen) {
-		expression(parser);
+		expression_list(parser);
 	}
 	parser.expect(RParen);
 	body(parser);
 	parser.close(statement, ForStmt);
+}
+
+/// The conditions or the updates of a `for` loop, which can be several separated by commas.
+fn expression_list(parser: &mut Parser) {
+	expression(parser);
+	while parser.eat(Comma) {
+		expression(parser);
+	}
 }
 
 fn while_statement(parser: &mut Parser) {

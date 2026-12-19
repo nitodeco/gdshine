@@ -221,3 +221,19 @@ fn lexes_every_operator() {
 		assert_eq!(kinds_and_texts(text), [(kind, text)], "{text}");
 	}
 }
+
+#[test]
+fn skips_byte_order_mark() {
+	let text = "\u{feff}shader_type spatial;";
+	let tokenized = tokenize(text);
+
+	assert_eq!(tokenized.errors, []);
+	assert_eq!(
+		kinds_and_texts(text),
+		[
+			(SyntaxKind::ShaderTypeKw, "shader_type"),
+			(SyntaxKind::Ident, "spatial"),
+			(SyntaxKind::Semicolon, ";"),
+		]
+	);
+}

@@ -41,3 +41,28 @@ void fragment() {
 	}
 	COLOR = color * float(mask);
 }
+
+group_uniforms surface.detail.fine;
+uniform float fine_scale = 1.0;
+group_uniforms;
+
+struct Shared {
+	float value;
+};
+uniform float Shared;
+uniform float levels[2];
+
+void loops() {
+	int j = 0;
+	for (int i = 0, k = 4; i < k, j < 2; i++, j++) {
+	}
+	while (j) {
+		j--;
+	}
+	do {
+		j++;
+	} while (j - 3);
+	levels[0] = fine_scale;
+	levels[1] += 1.0;
+	(j) = 2;
+}

@@ -160,7 +160,7 @@ impl<'t> Analyzer<'t> {
 			self.count_uniform(data_type, ty.maybe_array, declaration);
 		}
 
-		if self.check_global_name(&name) {
+		if self.check_global_name(&name, GlobalKind::Uniform) {
 			self.globals.insert(
 				name.text(),
 				Global {
@@ -335,7 +335,7 @@ impl<'t> Analyzer<'t> {
 			);
 		}
 
-		if self.check_global_name(&name) {
+		if self.check_global_name(&name, GlobalKind::Varying) {
 			self.globals.insert(
 				name.text(),
 				Global {
@@ -377,7 +377,7 @@ impl<'t> Analyzer<'t> {
 			}
 		}
 
-		if self.check_global_name(&name) {
+		if self.check_struct_name(&name) {
 			self.structs.insert(name.text(), Rc::new(fields));
 		}
 	}

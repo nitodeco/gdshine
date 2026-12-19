@@ -114,8 +114,10 @@ fn hint(parser: &mut Parser) {
 fn group_uniforms_declaration(parser: &mut Parser) {
 	let declaration = parser.open();
 	parser.advance();
-	if parser.eat(Ident) && parser.eat(Dot) {
-		parser.expect(Ident);
+	if parser.eat(Ident) {
+		while parser.eat(Dot) {
+			parser.expect(Ident);
+		}
 	}
 	parser.expect(Semicolon);
 	parser.close(declaration, GroupUniformsDecl);

@@ -121,10 +121,11 @@ impl<'t> Analyzer<'t> {
 		self.pop_scope();
 	}
 
+	/// Unlike for `if` and `for`, Godot takes a condition of any type.
 	fn while_statement(&mut self, statement: &SyntaxNode<'t>) {
 		for part in statement.children() {
 			if is_expression(part.kind()) {
-				self.condition(&part);
+				self.expression(&part);
 			} else {
 				self.loop_depth += 1;
 				self.body(&part);
@@ -320,7 +321,7 @@ impl<'t> Analyzer<'t> {
 			}
 
 			if is_global {
-				if self.check_global_name(&name) {
+				if self.check_global_name(&name, GlobalKind::Constant) {
 					self.globals.insert(
 						name.text(),
 						Global {

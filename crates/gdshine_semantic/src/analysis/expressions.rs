@@ -1,6 +1,6 @@
 //! Expressions: name resolution, operators, members, indexing and calls.
 
-use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::ty::{self, Access, ArraySize, Base, Literal, Ty, Value};
 use super::{Analyzer, Check, Function, GlobalKind, Qualifier, child, first_token, is_expression};
@@ -139,6 +139,18 @@ fn type_list(values: &[Value]) -> Vec<String> {
 	values.iter().map(|value| value.ty.to_string()).collect()
 }
 
+/// Why an expression can't be assigned to, if it isn't a variable or part of one.
+fn unassignable_reason(target: &SyntaxNode) -> Option<&'static str> {
+	match target.kind() {
+		SyntaxKind::NameRef | SyntaxKind::Error => None,
+		SyntaxKind::ParenExpr | SyntaxKind::FieldExpr | SyntaxKind::IndexExpr => {
+			target.first_child().and_then(|base| unassignable_reason(&base))
+		}
+		SyntaxKind::CallExpr => Some("Assignment to function."),
+		_ => Some("Assignment to constant expression."),
+	}
+}
+
 impl<'t> Analyzer<'t> {
 	pub(super) fn expression(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let value = match node.kind() {
@@ -240,12 +252,21 @@ impl<'t> Analyzer<'t> {
 		Value::UNKNOWN
 	}
 
-	/// Reports a write to a constant or uniform. Returns whether the value can be written.
-	fn check_writable(&mut self, value: &Value, range: TextRange) {
+	/// Reports a write to something that can't be written: a constant, a uniform, or a value that isn't stored
+	/// anywhere. Godot lets elements of uniform arrays be assigned.
+	fn check_writable(&mut self, value: &Value, target: &SyntaxNode<'t>) {
+		let range = target.text_range();
+		if let Some(message) = unassignable_reason(target) {
+			self.report(Check::InvalidAssignment, message, range);
+			return;
+		}
+
 		match value.access {
 			Access::Constant => self.report(Check::InvalidAssignment, "Constants cannot be modified.", range),
-			Access::Uniform => self.report(Check::InvalidAssignment, "Assignment to uniform.", range),
-			Access::Variable | Access::Expression | Access::Unknown => {}
+			Access::Uniform if target.kind() != SyntaxKind::IndexExpr => {
+				self.report(Check::InvalidAssignment, "Assignment to uniform.", range);
+			}
+			Access::Uniform | Access::Variable | Access::Expression | Access::Unknown => {}
 		}
 	}
 
@@ -266,7 +287,7 @@ impl<'t> Analyzer<'t> {
 			};
 		}
 		if matches!(kind, SyntaxKind::PlusPlus | SyntaxKind::MinusMinus) {
-			self.check_writable(&value, operand.text_range());
+			self.check_writable(&value, &operand);
 		}
 
 		if let Ok(result) = ty::unary(kind, &value.ty) {
@@ -304,7 +325,7 @@ impl<'t> Analyzer<'t> {
 		};
 
 		if is_assignment(kind) {
-			self.check_writable(&left_value, left.text_range());
+			self.check_writable(&left_value, &left);
 			self.check_swizzle_assignment(&left);
 			if kind == SyntaxKind::Eq {
 				self.check_position_write(node, &left, &right);

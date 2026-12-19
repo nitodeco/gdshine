@@ -2,6 +2,8 @@ use text_size::{TextRange, TextSize};
 
 use crate::{SyntaxError, SyntaxKind};
 
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// One token of the input. Tokens cover the whole input without gaps, trivia included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
@@ -33,6 +35,15 @@ pub fn tokenize(text: &str) -> Tokenized {
 			errors: Vec::new(),
 		},
 	};
+
+	// Godot skips a byte order mark, which some editors put at the start of a file.
+	if text.starts_with(BYTE_ORDER_MARK) {
+		lexer.position = BYTE_ORDER_MARK.len_utf8();
+		lexer.tokenized.tokens.push(Token {
+			kind: SyntaxKind::Whitespace,
+			len: text_size(lexer.position),
+		});
+	}
 
 	while lexer.position < text.len() {
 		lexer.next_token();

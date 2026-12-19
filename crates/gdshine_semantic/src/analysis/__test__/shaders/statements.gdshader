@@ -45,3 +45,16 @@ void fragment() {
 	v.xx = vec2(2.0);
 	return 1.0;
 }
+
+void assignments(float a, float b) {
+	(a + 1.0) = 2.0;
+	-a = 2.0;
+	1.0 = a;
+	(true ? a : b) = 3.0;
+	a++ = 2.0;
+	sin(a) = 2.0;
+	vec2(a).x = 1.0;
+	vec3 color = vec3(a);
+	color.r = b;
+	color[1] = b;
+}

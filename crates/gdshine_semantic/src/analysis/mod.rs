@@ -396,13 +396,34 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
-	/// Reports a global name that is already taken by another global, struct, function or built-in.
-	fn check_global_name(&mut self, name: &SyntaxToken<'t>) -> bool {
+	/// Reports a global name that is already taken by another global, struct, function or built-in. Godot lets
+	/// uniforms and varyings share a name with a struct.
+	fn check_global_name(&mut self, name: &SyntaxToken<'t>, kind: GlobalKind) -> bool {
 		let text = name.text();
 		let is_taken = self.globals.contains_key(text)
-			|| self.structs.contains_key(text)
+			|| (kind == GlobalKind::Constant && self.structs.contains_key(text))
 			|| self.functions.contains_key(text)
 			|| self.is_any_builtin_variable(text);
+		if is_taken {
+			self.report(
+				Check::Redefinition,
+				format!("Redefinition of '{text}'."),
+				name.text_range(),
+			);
+		}
+
+		!is_taken
+	}
+
+	/// Reports a struct name that is already taken by another struct, a function or a constant.
+	fn check_struct_name(&mut self, name: &SyntaxToken<'t>) -> bool {
+		let text = name.text();
+		let is_taken = self.structs.contains_key(text)
+			|| self.functions.contains_key(text)
+			|| self
+				.globals
+				.get(text)
+				.is_some_and(|global| global.kind == GlobalKind::Constant);
 		if is_taken {
 			self.report(
 				Check::Redefinition,

@@ -24,7 +24,7 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 		return Err(FormatError::Syntax(parsed.errors().to_vec()));
 	}
 
-	let formatted = printer::print(&parsed.syntax());
+	let formatted = printer::print(parsed.tree());
 
 	if !has_same_tokens(text, &formatted) {
 		return Err(FormatError::ChangedMeaning);

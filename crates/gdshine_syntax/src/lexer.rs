@@ -1,4 +1,4 @@
-use rowan::{TextRange, TextSize};
+use text_size::{TextRange, TextSize};
 
 use crate::{SyntaxError, SyntaxKind};
 

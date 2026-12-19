@@ -1,18 +1,25 @@
 //! The parser core: a cursor over the non-trivia tokens that records events, and the step that turns the events into
-//! a lossless rowan tree. The grammar itself lives in [`crate::grammar`].
+//! a lossless syntax tree. The grammar itself lives in [`crate::grammar`].
 
 use std::cell::Cell;
 
-use rowan::{GreenNode, GreenNodeBuilder, TextRange, TextSize};
+use text_size::{TextRange, TextSize};
 
 use crate::lexer::Token;
+use crate::tree::{Element, Tree};
 use crate::{SyntaxError, SyntaxKind};
 
 /// How many times the parser may look at the same token before it is considered stuck.
 const LOOKAHEAD_FUEL: u32 = 256;
 
 enum Event {
-	Open { kind: SyntaxKind },
+	Open {
+		kind: SyntaxKind,
+		/// How many events ahead the node that wraps this one opens, for nodes opened after their first child.
+		maybe_wrapper_distance: Option<usize>,
+	},
+	/// An `Open` that was moved to where the node it wraps opens.
+	Moved,
 	Close,
 	Advance,
 }
@@ -71,6 +78,7 @@ impl Parser {
 		};
 		self.events.push(Event::Open {
 			kind: SyntaxKind::Error,
+			maybe_wrapper_distance: None,
 		});
 
 		mark
@@ -78,19 +86,21 @@ impl Parser {
 
 	/// Opens a node that starts where an already closed node starts, so the closed node becomes its first child.
 	pub(crate) fn open_before(&mut self, closed: &MarkClosed) -> MarkOpened {
-		let mark = MarkOpened { index: closed.index };
-		self.events.insert(
-			closed.index,
-			Event::Open {
-				kind: SyntaxKind::Error,
-			},
-		);
+		let mark = self.open();
+		if let Event::Open {
+			maybe_wrapper_distance, ..
+		} = &mut self.events[closed.index]
+		{
+			*maybe_wrapper_distance = Some(mark.index - closed.index);
+		}
 
 		mark
 	}
 
 	pub(crate) fn close(&mut self, MarkOpened { index }: MarkOpened, kind: SyntaxKind) -> MarkClosed {
-		self.events[index] = Event::Open { kind };
+		if let Event::Open { kind: opened_kind, .. } = &mut self.events[index] {
+			*opened_kind = kind;
+		}
 		self.events.push(Event::Close);
 
 		MarkClosed { index }
@@ -226,59 +236,108 @@ impl Parser {
 		TextRange::empty(end)
 	}
 
-	pub(crate) fn finish(self, text: &str, tokens: &[Token]) -> (GreenNode, Vec<SyntaxError>) {
-		let mut builder = GreenNodeBuilder::new();
-		let mut tree_builder = TreeBuilder {
-			text,
+	pub(crate) fn finish(mut self, text: &str, tokens: &[Token]) -> (Tree, Vec<SyntaxError>) {
+		let mut builder = TreeBuilder {
 			tokens,
 			token_index: 0,
 			offset: 0,
-			builder: &mut builder,
+			elements: Vec::with_capacity(tokens.len() + self.events.len() / 2),
+			open: Vec::new(),
 		};
-		let mut depth = 0_usize;
+		let mut wrapper_kinds = Vec::new();
 
-		for event in self.events {
-			match event {
-				Event::Open { kind } => {
-					if depth > 0 {
-						tree_builder.flush_trivia();
+		for index in 0..self.events.len() {
+			match std::mem::replace(&mut self.events[index], Event::Moved) {
+				Event::Open {
+					kind,
+					maybe_wrapper_distance,
+				} => {
+					if !builder.open.is_empty() {
+						builder.flush_trivia();
 					}
-					tree_builder.builder.start_node(kind.into());
-					depth += 1;
+
+					// The nodes that wrap this one open here too, outermost first.
+					wrapper_kinds.clear();
+					let mut wrapper_index = index;
+					let mut maybe_distance = maybe_wrapper_distance;
+					while let Some(distance) = maybe_distance {
+						wrapper_index += distance;
+						maybe_distance = match std::mem::replace(&mut self.events[wrapper_index], Event::Moved) {
+							Event::Open {
+								kind,
+								maybe_wrapper_distance,
+							} => {
+								wrapper_kinds.push(kind);
+								maybe_wrapper_distance
+							}
+							_ => None,
+						};
+					}
+					for wrapper_kind in wrapper_kinds.drain(..).rev() {
+						builder.start_node(wrapper_kind);
+					}
+					builder.start_node(kind);
 				}
+				Event::Moved => {}
 				Event::Close => {
-					depth -= 1;
-					if depth == 0 {
-						tree_builder.flush_trivia();
+					if builder.open.len() == 1 {
+						builder.flush_trivia();
 					}
-					tree_builder.builder.finish_node();
+					builder.finish_node();
 				}
 				Event::Advance => {
-					tree_builder.flush_trivia();
-					tree_builder.token();
+					builder.flush_trivia();
+					builder.token();
 				}
 			}
 		}
 
-		assert_eq!(
-			tree_builder.token_index,
-			tokens.len(),
-			"every token belongs to the tree"
-		);
+		assert_eq!(builder.token_index, tokens.len(), "every token belongs to the tree");
+		assert!(builder.open.is_empty(), "every node is closed");
 
-		(builder.finish(), self.errors)
+		let tree = Tree {
+			text: text.into(),
+			elements: builder.elements,
+		};
+
+		(tree, self.errors)
 	}
 }
 
-struct TreeBuilder<'a, 'b> {
-	text: &'a str,
+struct TreeBuilder<'a> {
 	tokens: &'a [Token],
 	token_index: usize,
-	offset: usize,
-	builder: &'b mut GreenNodeBuilder<'static>,
+	offset: u32,
+	elements: Vec<Element>,
+	/// The indices of the nodes being built, outermost first.
+	open: Vec<u32>,
 }
 
-impl TreeBuilder<'_, '_> {
+impl TreeBuilder<'_> {
+	fn next_index(&self) -> u32 {
+		u32::try_from(self.elements.len()).expect("shader files are smaller than 4 GiB")
+	}
+
+	fn start_node(&mut self, kind: SyntaxKind) {
+		let index = self.next_index();
+		self.elements.push(Element {
+			kind,
+			parent: self.open.last().copied().unwrap_or(index),
+			start: self.offset,
+			end: self.offset,
+			subtree_end: index + 1,
+		});
+		self.open.push(index);
+	}
+
+	fn finish_node(&mut self) {
+		let subtree_end = self.next_index();
+		let index = self.open.pop().expect("a node is open");
+		let element = &mut self.elements[index as usize];
+		element.end = self.offset;
+		element.subtree_end = subtree_end;
+	}
+
 	fn flush_trivia(&mut self) {
 		while self
 			.tokens
@@ -291,8 +350,15 @@ impl TreeBuilder<'_, '_> {
 
 	fn token(&mut self) {
 		let token = self.tokens[self.token_index];
-		let end = self.offset + usize::from(token.len);
-		self.builder.token(token.kind.into(), &self.text[self.offset..end]);
+		let index = self.next_index();
+		let end = self.offset + u32::from(token.len);
+		self.elements.push(Element {
+			kind: token.kind,
+			parent: self.open.last().copied().unwrap_or(index),
+			start: self.offset,
+			end,
+			subtree_end: index + 1,
+		});
 		self.offset = end;
 		self.token_index += 1;
 	}

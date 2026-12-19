@@ -23,7 +23,7 @@ pub(crate) fn check(root: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 	let names_used_by_uniforms: HashSet<String> = root
 		.children()
 		.filter(|item| matches!(item.kind(), SyntaxKind::UniformDecl | SyntaxKind::VaryingDecl))
-		.flat_map(|item| item.descendants())
+		.flat_map(SyntaxNode::descendants)
 		.filter(|node| node.kind() == SyntaxKind::NameRef)
 		.map(|name| name.text().to_string())
 		.collect();
@@ -44,7 +44,7 @@ pub(crate) fn check(root: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 			diagnostics.push(Diagnostic::new(
 				Rule::DeclarationOrder,
 				format!("{description} should come before {latest_description}"),
-				anchor(&item).map_or(item.text_range(), |token| token.text_range()),
+				anchor(&item).map_or(item.text_range(), SyntaxToken::text_range),
 			));
 			continue;
 		}
@@ -94,7 +94,7 @@ fn rank(item: &SyntaxNode, stage_names: &[&str], names_used_by_uniforms: &HashSe
 	Some(ranked)
 }
 
-fn anchor(item: &SyntaxNode) -> Option<SyntaxToken> {
+fn anchor<'t>(item: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
 	match item.kind() {
 		SyntaxKind::FnDef | SyntaxKind::UniformDecl | SyntaxKind::VaryingDecl => first_ident(item),
 		SyntaxKind::VarDecl => item
@@ -105,8 +105,6 @@ fn anchor(item: &SyntaxNode) -> Option<SyntaxToken> {
 	}
 }
 
-fn first_ident(node: &SyntaxNode) -> Option<SyntaxToken> {
-	node.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-		.find(|token| token.kind() == SyntaxKind::Ident)
+fn first_ident<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
+	node.child_tokens().find(|token| token.kind() == SyntaxKind::Ident)
 }

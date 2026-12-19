@@ -3,28 +3,25 @@
 use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// The operator token of a binary, prefix or postfix expression: its first significant direct child token.
-pub(crate) fn operator(expression: &SyntaxNode) -> Option<SyntaxToken> {
-	expression
-		.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-		.find(|token| !token.kind().is_trivia())
+pub(crate) fn operator<'t>(expression: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
+	expression.child_tokens().find(|token| !token.kind().is_trivia())
 }
 
 /// The left and right operands of a binary expression.
-pub(crate) fn operands(binary: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
+pub(crate) fn operands<'t>(binary: &SyntaxNode<'t>) -> Option<(SyntaxNode<'t>, SyntaxNode<'t>)> {
 	let mut children = binary.children();
 	Some((children.next()?, children.next()?))
 }
 
 /// The name of the function a call expression calls, if it calls one by name.
-pub(crate) fn callee_name(call: &SyntaxNode) -> Option<SyntaxToken> {
+pub(crate) fn callee_name<'t>(call: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
 	call.first_child()
 		.filter(|child| child.kind() == SyntaxKind::NameRef)?
 		.first_token()
 }
 
 /// The argument expressions of a call expression.
-pub(crate) fn arguments(call: &SyntaxNode) -> Vec<SyntaxNode> {
+pub(crate) fn arguments<'t>(call: &SyntaxNode<'t>) -> Vec<SyntaxNode<'t>> {
 	call.children()
 		.find(|child| child.kind() == SyntaxKind::ArgList)
 		.map_or_default(|argument_list| argument_list.children().collect())
@@ -32,14 +29,8 @@ pub(crate) fn arguments(call: &SyntaxNode) -> Vec<SyntaxNode> {
 
 /// Whether two expressions are written with the same significant tokens.
 pub(crate) fn is_same_expression(first: &SyntaxNode, second: &SyntaxNode) -> bool {
-	let significant_tokens = |node: &SyntaxNode| {
-		node.descendants_with_tokens()
-			.filter_map(rowan::NodeOrToken::into_token)
-			.filter(|token| !token.kind().is_trivia())
-	};
-
-	let mut first_tokens = significant_tokens(first);
-	let mut second_tokens = significant_tokens(second);
+	let mut first_tokens = first.tokens().filter(|token| !token.kind().is_trivia());
+	let mut second_tokens = second.tokens().filter(|token| !token.kind().is_trivia());
 
 	loop {
 		match (first_tokens.next(), second_tokens.next()) {
@@ -75,7 +66,7 @@ pub(crate) fn constant_number(expression: &SyntaxNode) -> Option<f64> {
 	}
 }
 
-fn single_child(node: &SyntaxNode) -> Option<SyntaxNode> {
+fn single_child<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxNode<'t>> {
 	let mut children = node.children();
 	let child = children.next()?;
 	children.next().is_none().then_some(child)

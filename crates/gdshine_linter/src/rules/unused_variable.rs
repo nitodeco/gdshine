@@ -28,29 +28,26 @@ fn removal(declaration: &SyntaxNode) -> Option<Fix> {
 /// with the same name. A name that appears in a preprocessor directive also counts as used, since a macro may refer
 /// to it.
 #[derive(Default)]
-pub(crate) struct UnusedVariables {
-	name_refs: Vec<SyntaxToken>,
+pub(crate) struct UnusedVariables<'t> {
+	name_refs: Vec<SyntaxToken<'t>>,
 	/// Local variable names, with the end of the scope they're declared in and the fix that removes the declaration.
-	declarations: Vec<(SyntaxToken, TextSize, Option<Fix>)>,
+	declarations: Vec<(SyntaxToken<'t>, TextSize, Option<Fix>)>,
 }
 
-impl UnusedVariables {
-	pub(crate) fn visit(&mut self, node: &SyntaxNode) {
+impl<'t> UnusedVariables<'t> {
+	pub(crate) fn visit(&mut self, node: &SyntaxNode<'t>) {
 		match node.kind() {
 			SyntaxKind::NameRef => self.name_refs.extend(node.first_token()),
 			SyntaxKind::Declarator => {
 				let Some(scope) = node
 					.parent()
 					.filter(|declaration| declaration.kind() == SyntaxKind::VarDecl)
-					.and_then(|declaration| declaration.parent())
+					.and_then(SyntaxNode::parent)
 					.filter(|scope| scope.kind() != SyntaxKind::Root)
 				else {
 					return;
 				};
-				let maybe_name = node
-					.children_with_tokens()
-					.filter_map(rowan::NodeOrToken::into_token)
-					.find(|token| token.kind() == SyntaxKind::Ident);
+				let maybe_name = node.child_tokens().find(|token| token.kind() == SyntaxKind::Ident);
 				if let Some(name) = maybe_name.filter(|name| !name.text().starts_with('_')) {
 					let maybe_fix = node.parent().and_then(|declaration| removal(&declaration));
 					self.declarations.push((name, scope.text_range().end(), maybe_fix));

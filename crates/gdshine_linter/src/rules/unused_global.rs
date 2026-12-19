@@ -14,14 +14,14 @@ const ENTRY_POINTS: &[&str] = &["vertex", "fragment", "light", "start", "process
 /// them. A shader with `#include` is checked only when every included file could be read, and any word in those files
 /// counts as a use.
 #[derive(Default)]
-pub(crate) struct UnusedGlobals {
+pub(crate) struct UnusedGlobals<'t> {
 	has_shader_type: bool,
-	used_names: Vec<SyntaxToken>,
-	declarations: Vec<(Rule, SyntaxToken)>,
+	used_names: Vec<SyntaxToken<'t>>,
+	declarations: Vec<(Rule, SyntaxToken<'t>)>,
 }
 
-impl UnusedGlobals {
-	pub(crate) fn visit(&mut self, node: &SyntaxNode) {
+impl<'t> UnusedGlobals<'t> {
+	pub(crate) fn visit(&mut self, node: &SyntaxNode<'t>) {
 		let rule = match node.kind() {
 			SyntaxKind::ShaderTypeDecl => {
 				self.has_shader_type = true;
@@ -60,7 +60,7 @@ impl UnusedGlobals {
 			return;
 		}
 
-		let used_names: HashSet<&str> = self.used_names.iter().map(SyntaxToken::text).collect();
+		let used_names: HashSet<&str> = self.used_names.iter().map(|name| name.text()).collect();
 		for (rule, name) in &self.declarations {
 			let name_text = name.text();
 			let is_used = used_names.contains(name_text)
@@ -95,8 +95,6 @@ fn is_top_level_variable(declaration: &SyntaxNode) -> bool {
 }
 
 /// The first identifier token directly inside a node: the name of a declaration.
-fn first_ident(node: &SyntaxNode) -> Option<SyntaxToken> {
-	node.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-		.find(|token| token.kind() == SyntaxKind::Ident)
+fn first_ident<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
+	node.child_tokens().find(|token| token.kind() == SyntaxKind::Ident)
 }

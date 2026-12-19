@@ -95,7 +95,7 @@ pub(crate) fn analyze(
 
 	let reparsed;
 	let analyzed_root = if preprocessed.text == source {
-		root.clone()
+		*root
 	} else {
 		reparsed = gdshine_syntax::parse(&preprocessed.text);
 		if !reparsed.errors().is_empty() {

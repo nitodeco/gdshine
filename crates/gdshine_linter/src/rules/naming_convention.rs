@@ -137,8 +137,6 @@ fn check_name(name: &SyntaxToken, kind: &str, case: Case, diagnostics: &mut Vec<
 	));
 }
 
-fn direct_ident(node: &SyntaxNode) -> Option<SyntaxToken> {
-	node.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-		.find(|token| token.kind() == SyntaxKind::Ident)
+fn direct_ident<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
+	node.child_tokens().find(|token| token.kind() == SyntaxKind::Ident)
 }

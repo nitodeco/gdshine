@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 gdshine_syntax.workspace = true
-rowan.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]

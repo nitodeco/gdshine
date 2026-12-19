@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::ty::{Access, ArraySize, Base, Ty};
 use super::{
@@ -73,7 +73,7 @@ impl Analyzer {
 			("render", shader_type.render_modes)
 		};
 
-		for token in list.children_with_tokens().filter_map(rowan::NodeOrToken::into_token) {
+		for token in list.children_with_tokens().filter_map(SyntaxElement::into_token) {
 			match token.kind() {
 				SyntaxKind::Ident => self.mode(&token, kind_name, modes, is_stencil),
 				SyntaxKind::IntNumber if is_stencil => {
@@ -436,7 +436,7 @@ impl Analyzer {
 				let closing_brace = body
 					.last_token()
 					.filter(|token| token.kind() == SyntaxKind::RBrace)
-					.map_or(name.text_range(), |token| token.text_range());
+					.map_or(name.text_range(), SyntaxToken::text_range);
 				self.report(
 					Check::MissingReturn,
 					"Expected at least one 'return' statement in a non-void function.",
@@ -451,7 +451,7 @@ impl Analyzer {
 		Rc::make_mut(self.functions.entry(name.text().to_owned()).or_default()).push(function);
 	}
 
-	fn parameter(&mut self, parameter: &SyntaxNode) -> (Parameter, Option<SyntaxToken>, bool) {
+	fn parameter<'t>(&mut self, parameter: &SyntaxNode<'t>) -> (Parameter, Option<SyntaxToken<'t>>, bool) {
 		let element_ty = child(parameter, SyntaxKind::TypeRef)
 			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
 		let ty = match child(parameter, SyntaxKind::ArraySize) {

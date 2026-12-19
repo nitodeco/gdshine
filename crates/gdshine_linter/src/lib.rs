@@ -175,7 +175,7 @@ pub struct Source<'a> {
 /// `// gdshine-ignore: rule-a, rule-b` suppresses only those rules.
 #[must_use]
 pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
-	let trivia = Trivia::scan(root.green());
+	let trivia = Trivia::scan(root);
 	let mut diagnostics = lint_rules(root, &trivia, None);
 	finish(root, &trivia, &mut diagnostics);
 	diagnostics
@@ -185,7 +185,7 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 /// suppressed like [`lint`]'s.
 #[must_use]
 pub fn check(root: &SyntaxNode, source: &Source<'_>) -> Vec<Diagnostic> {
-	let trivia = Trivia::scan(root.green());
+	let trivia = Trivia::scan(root);
 	let semantic::Analysis {
 		diagnostics: semantic_diagnostics,
 		maybe_included_words,

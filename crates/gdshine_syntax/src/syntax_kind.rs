@@ -7,7 +7,6 @@ macro_rules! syntax_kinds {
 			$($(#[$meta])* $kind),*
 		}
 
-		const ALL_SYNTAX_KINDS: &[SyntaxKind] = &[$(SyntaxKind::$kind),*];
 	};
 }
 
@@ -170,6 +169,12 @@ syntax_kinds! {
 }
 
 impl SyntaxKind {
+	/// Whether this is a kind of token rather than of node.
+	#[must_use]
+	pub fn is_token(self) -> bool {
+		(self as u16) < (SyntaxKind::Root as u16)
+	}
+
 	#[must_use]
 	pub fn is_trivia(self) -> bool {
 		matches!(
@@ -243,30 +248,5 @@ impl SyntaxKind {
 			SyntaxKind::Eof => "the end of the file",
 			_ => "a token",
 		}
-	}
-}
-
-/// The rowan language marker for Godot shaders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GodotShaderLanguage {}
-
-impl rowan::Language for GodotShaderLanguage {
-	type Kind = SyntaxKind;
-
-	fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind {
-		ALL_SYNTAX_KINDS
-			.get(usize::from(raw.0))
-			.copied()
-			.expect("raw syntax kind out of range")
-	}
-
-	fn kind_to_raw(kind: SyntaxKind) -> rowan::SyntaxKind {
-		rowan::SyntaxKind(kind as u16)
-	}
-}
-
-impl From<SyntaxKind> for rowan::SyntaxKind {
-	fn from(kind: SyntaxKind) -> Self {
-		rowan::SyntaxKind(kind as u16)
 	}
 }

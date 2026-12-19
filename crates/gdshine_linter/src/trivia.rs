@@ -1,9 +1,8 @@
-//! Facts about a shader's comments and directives, gathered in one walk over the green tree.
+//! Facts about a shader's comments and directives, gathered in one walk over its tokens.
 
 use std::collections::HashSet;
 
-use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode, TextRange, TextSize};
-use rowan::{GreenNodeData, Language};
+use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize};
 
 use crate::{Diagnostic, Rule};
 
@@ -35,29 +34,6 @@ pub(crate) struct Trivia {
 	suppressions: Vec<Suppression>,
 }
 
-/// The raw kinds the scan looks for, converted once.
-struct RawKinds {
-	whitespace: rowan::SyntaxKind,
-	line_comment: rowan::SyntaxKind,
-	preprocessor_directive: rowan::SyntaxKind,
-}
-
-impl RawKinds {
-	fn new() -> Self {
-		Self {
-			whitespace: GodotShaderLanguage::kind_to_raw(SyntaxKind::Whitespace),
-			line_comment: GodotShaderLanguage::kind_to_raw(SyntaxKind::LineComment),
-			preprocessor_directive: GodotShaderLanguage::kind_to_raw(SyntaxKind::PreprocessorDirective),
-		}
-	}
-}
-
-/// Where the scan is in the text.
-struct Cursor {
-	offset: TextSize,
-	is_at_line_start: bool,
-}
-
 /// The name a `#define` directive at `offset` defines, and where the name is.
 fn defined_macro(directive: &str, offset: TextSize) -> Option<(String, TextRange)> {
 	let after_hash = directive.strip_prefix('#')?;
@@ -77,47 +53,36 @@ fn defined_macro(directive: &str, offset: TextSize) -> Option<(String, TextRange
 }
 
 impl Trivia {
-	pub(crate) fn scan(root: &GreenNodeData) -> Self {
+	pub(crate) fn scan(root: &SyntaxNode) -> Self {
 		let mut trivia = Trivia::default();
-		let mut cursor = Cursor {
-			offset: TextSize::new(0),
-			is_at_line_start: true,
-		};
-		trivia.visit(root, &RawKinds::new(), &mut cursor);
-		trivia
-	}
-
-	fn visit(&mut self, node: &GreenNodeData, raw_kinds: &RawKinds, cursor: &mut Cursor) {
-		for child in node.children() {
-			let token = match child {
-				rowan::NodeOrToken::Node(child_node) => {
-					self.visit(child_node, raw_kinds, cursor);
-					continue;
-				}
-				rowan::NodeOrToken::Token(token) => token,
-			};
+		let mut is_at_line_start = true;
+		for token in root.tokens() {
 			let kind = token.kind();
-			let text = token.text();
-
-			if kind == raw_kinds.preprocessor_directive {
-				self.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
-				if let Some((name, range)) = defined_macro(text, cursor.offset) {
-					self.macro_names.push((name, range));
+			match kind {
+				SyntaxKind::PreprocessorDirective => {
+					let text = token.text();
+					let offset = token.text_range().start();
+					trivia.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
+					if let Some((name, range)) = defined_macro(text, offset) {
+						trivia.macro_names.push((name, range));
+					}
+					trivia.directive_words.extend(words(text).map(str::to_owned));
 				}
-				self.directive_words.extend(words(text).map(str::to_owned));
-			} else if kind == raw_kinds.line_comment
-				&& let Some(rules) = parse_suppression(text)
-			{
-				self.suppressions.push(Suppression {
-					offset: cursor.offset,
-					is_own_line: cursor.is_at_line_start,
-					rules,
-				});
+				SyntaxKind::LineComment => {
+					if let Some(rules) = parse_suppression(token.text()) {
+						trivia.suppressions.push(Suppression {
+							offset: token.text_range().start(),
+							is_own_line: is_at_line_start,
+							rules,
+						});
+					}
+				}
+				_ => {}
 			}
 
-			cursor.is_at_line_start = kind == raw_kinds.whitespace && (cursor.is_at_line_start || text.contains('\n'));
-			cursor.offset += token.text_len();
+			is_at_line_start = kind == SyntaxKind::Whitespace && (is_at_line_start || token.text().contains('\n'));
 		}
+		trivia
 	}
 
 	/// Removes the diagnostics that `// gdshine-ignore` comments suppress.
@@ -126,7 +91,7 @@ impl Trivia {
 			return;
 		}
 
-		let text = root.text().to_string();
+		let text = root.text();
 		let line_of = |offset: TextSize| text[..usize::from(offset)].matches('\n').count();
 		let suppressed_lines: Vec<(usize, &SuppressedRules)> = self
 			.suppressions

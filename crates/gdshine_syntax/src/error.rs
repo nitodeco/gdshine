@@ -1,4 +1,4 @@
-use rowan::TextRange;
+use text_size::TextRange;
 
 /// A problem found while lexing or parsing a shader.
 #[derive(Debug, Clone, PartialEq, Eq)]

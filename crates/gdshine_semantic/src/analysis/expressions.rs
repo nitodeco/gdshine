@@ -1,6 +1,6 @@
 //! Expressions: name resolution, operators, members, indexing and calls.
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use super::ty::{self, Access, ArraySize, Base, Literal, Ty, Value};
 use super::{Analyzer, Check, Function, GlobalKind, Qualifier, child, first_token, is_expression};
@@ -14,9 +14,9 @@ const MAX_SWIZZLE_LENGTH: usize = 4;
 /// The stage in which Godot forbids fragment-only functions such as `dFdx`.
 const VERTEX_STAGE: &str = "vertex";
 
-fn operator(node: &SyntaxNode) -> Option<SyntaxToken> {
+fn operator<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
 	node.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
+		.filter_map(SyntaxElement::into_token)
 		.find(|token| !token.kind().is_trivia() && token.kind() != SyntaxKind::ErrorToken)
 }
 
@@ -100,34 +100,34 @@ fn has_duplicate_components(text: &str) -> bool {
 }
 
 /// The operand Godot sees directly left of an operator: the rightmost primary of the left operand.
-fn rightmost_operand(node: &SyntaxNode) -> Option<SyntaxNode> {
+fn rightmost_operand<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxNode<'t>> {
 	match node.kind() {
 		SyntaxKind::BinaryExpr | SyntaxKind::PrefixExpr | SyntaxKind::TernaryExpr => {
 			rightmost_operand(&node.children().last()?)
 		}
-		_ => Some(node.clone()),
+		_ => Some(*node),
 	}
 }
 
 /// The operand Godot sees directly right of an operator, or `None` when that is a prefix operator.
-fn leftmost_operand(node: &SyntaxNode) -> Option<SyntaxNode> {
+fn leftmost_operand<'t>(node: &SyntaxNode<'t>) -> Option<SyntaxNode<'t>> {
 	match node.kind() {
 		SyntaxKind::BinaryExpr | SyntaxKind::TernaryExpr => leftmost_operand(&node.first_child()?),
 		SyntaxKind::PrefixExpr => None,
-		_ => Some(node.clone()),
+		_ => Some(*node),
 	}
 }
 
 /// Whether a constructor argument is an operator giving `bool`, such as `a == b`. Godot accepts these for any
 /// component type, so their type is ignored.
 fn is_operator_bool(node: &SyntaxNode, value: &Value) -> bool {
-	let inner = std::iter::successors(Some(node.clone()), |current| {
+	let inner = std::iter::successors(Some(*node), |current| {
 		(current.kind() == SyntaxKind::ParenExpr)
 			.then(|| current.first_child())
 			.flatten()
 	})
 	.last()
-	.unwrap_or_else(|| node.clone());
+	.unwrap_or(*node);
 	value.ty.is(DataType::Bool)
 		&& matches!(
 			inner.kind(),
@@ -366,7 +366,7 @@ impl Analyzer {
 
 		let leading_tokens: Vec<String> = value
 			.descendants_with_tokens()
-			.filter_map(rowan::NodeOrToken::into_token)
+			.filter_map(SyntaxElement::into_token)
 			.filter(|token| !token.kind().is_trivia())
 			.take(4)
 			.map(|token| token.text().to_owned())
@@ -597,7 +597,7 @@ impl Analyzer {
 		let Some(type_name) = callee
 			.first_child()
 			.filter(|base| base.kind() == SyntaxKind::NameRef)
-			.and_then(|base| base.first_token())
+			.and_then(SyntaxNode::first_token)
 		else {
 			self.expression(callee);
 			return Value::UNKNOWN;

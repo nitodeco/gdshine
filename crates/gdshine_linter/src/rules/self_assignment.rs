@@ -32,8 +32,7 @@ pub(crate) fn check(binary: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 /// Whether an assignment target is, or is part of, a built-in. Built-ins are written in upper case.
 fn is_built_in(target: &SyntaxNode) -> bool {
 	target
-		.descendants_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
+		.tokens()
 		.find(|token| token.kind() == SyntaxKind::Ident)
 		.is_some_and(|name| !name.text().bytes().any(|byte| byte.is_ascii_lowercase()))
 }

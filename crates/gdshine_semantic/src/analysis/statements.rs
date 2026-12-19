@@ -1,6 +1,6 @@
 //! Statements and variable declarations.
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
 use super::ty::{Access, ArraySize, Ty};
 use super::{Analyzer, Check, Global, GlobalKind, Local, child, first_token, has_token, is_expression};
@@ -95,13 +95,13 @@ impl Analyzer {
 		let mut part = Part::Initializer;
 		for element in statement.children_with_tokens() {
 			match element {
-				rowan::NodeOrToken::Token(token) => match token.kind() {
+				SyntaxElement::Token(token) => match token.kind() {
 					SyntaxKind::Semicolon if part == Part::Initializer => part = Part::Condition,
 					SyntaxKind::Semicolon if part == Part::Condition => part = Part::Update,
 					SyntaxKind::RParen => part = Part::Body,
 					_ => {}
 				},
-				rowan::NodeOrToken::Node(node) => match part {
+				SyntaxElement::Node(node) => match part {
 					Part::Initializer => {
 						self.statement(&node);
 						part = Part::Condition;

@@ -1,4 +1,4 @@
-use gdshine_syntax::{SyntaxKind, SyntaxNode};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
 use crate::fix::remove_statements;
 use crate::{Diagnostic, Rule};
@@ -12,15 +12,15 @@ pub(crate) fn check(block: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 
 	for element in block.children_with_tokens() {
 		match element {
-			rowan::NodeOrToken::Token(token) if token.kind() == SyntaxKind::PreprocessorDirective => {
+			SyntaxElement::Token(token) if token.kind() == SyntaxKind::PreprocessorDirective => {
 				if !unreachable.is_empty() {
 					break;
 				}
 				is_after_jump = false;
 			}
-			rowan::NodeOrToken::Token(_) => {}
-			rowan::NodeOrToken::Node(statement) if is_after_jump => unreachable.push(statement),
-			rowan::NodeOrToken::Node(statement) => {
+			SyntaxElement::Token(_) => {}
+			SyntaxElement::Node(statement) if is_after_jump => unreachable.push(statement),
+			SyntaxElement::Node(statement) => {
 				is_after_jump = matches!(
 					statement.kind(),
 					SyntaxKind::ReturnStmt | SyntaxKind::DiscardStmt | SyntaxKind::BreakStmt | SyntaxKind::ContinueStmt

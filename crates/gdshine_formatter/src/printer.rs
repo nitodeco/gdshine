@@ -6,21 +6,28 @@
 
 use std::borrow::Cow;
 
-use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode};
-use rowan::{GreenNodeData, Language, NodeOrToken};
+use gdshine_syntax::{SyntaxKind, Tree, WalkEvent};
 
 use crate::is_statement;
 
 /// Lines that continue a statement are indented two levels deeper than the statement.
 const CONTINUATION_INDENT: usize = 2;
 
-pub(crate) fn print(root: &SyntaxNode) -> String {
+pub(crate) fn print(tree: &Tree) -> String {
 	let mut printer = Printer {
-		output: String::with_capacity(usize::from(root.text_range().len()) + 64),
+		output: String::with_capacity(tree.text().len() + 64),
 		..Printer::default()
 	};
 
-	printer.node(root.green());
+	for event in tree.walk() {
+		match event {
+			WalkEvent::Enter(kind) => printer.enter(kind),
+			WalkEvent::Token(kind, text) => printer.token(kind, text),
+			WalkEvent::Leave => {
+				printer.frames.pop();
+			}
+		}
+	}
 	printer.flush_trivia(None);
 	if !printer.output.is_empty() {
 		printer.output.push('\n');
@@ -157,22 +164,7 @@ fn is_body(kind: SyntaxKind, parent_kind: SyntaxKind, previous_sibling: Option<S
 	}
 }
 
-fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind {
-	GodotShaderLanguage::kind_from_raw(raw)
-}
-
 impl<'a> Printer<'a> {
-	fn node(&mut self, node: &'a GreenNodeData) {
-		self.enter(kind_from_raw(node.kind()));
-		for child in node.children() {
-			match child {
-				NodeOrToken::Node(child_node) => self.node(child_node),
-				NodeOrToken::Token(token) => self.token(kind_from_raw(token.kind()), token.text()),
-			}
-		}
-		self.frames.pop();
-	}
-
 	fn enter(&mut self, kind: SyntaxKind) {
 		let frame = match self.frames.last_mut() {
 			Some(parent) => {

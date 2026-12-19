@@ -6,31 +6,33 @@ mod grammar;
 mod lexer;
 mod parser;
 mod syntax_kind;
+mod tree;
 
 use std::fmt::Write;
 
-use rowan::GreenNode;
-
 pub use error::SyntaxError;
 pub use lexer::{Token, Tokenized, tokenize};
-pub use rowan::{TextRange, TextSize};
-pub use syntax_kind::{GodotShaderLanguage, SyntaxKind};
-
-pub type SyntaxNode = rowan::SyntaxNode<GodotShaderLanguage>;
-pub type SyntaxToken = rowan::SyntaxToken<GodotShaderLanguage>;
-pub type SyntaxElement = rowan::SyntaxElement<GodotShaderLanguage>;
+pub use syntax_kind::SyntaxKind;
+pub use text_size::{TextRange, TextSize};
+pub use tree::{SyntaxElement, SyntaxNode, SyntaxToken, Tree, WalkEvent};
 
 /// The result of parsing a shader: a syntax tree that holds every character of the input, and the errors found.
 #[derive(Debug, Clone)]
 pub struct Parse {
-	green: GreenNode,
+	tree: Tree,
 	errors: Vec<SyntaxError>,
 }
 
 impl Parse {
+	/// The root node of the syntax tree.
 	#[must_use]
-	pub fn syntax(&self) -> SyntaxNode {
-		SyntaxNode::new_root(self.green.clone())
+	pub fn syntax(&self) -> SyntaxNode<'_> {
+		self.tree.root()
+	}
+
+	#[must_use]
+	pub fn tree(&self) -> &Tree {
+		&self.tree
 	}
 
 	#[must_use]
@@ -53,19 +55,23 @@ impl Parse {
 /// Parses a shader. Never fails: problems are reported in [`Parse::errors`] and the tree still covers all the text.
 #[must_use]
 pub fn parse(text: &str) -> Parse {
-	let Tokenized {
-		tokens,
-		errors: lexer_errors,
-	} = tokenize(text);
+	parse_tokens(text, tokenize(text))
+}
+
+/// Parses a shader that is already split into tokens, as [`tokenize`] does.
+#[must_use]
+pub fn parse_tokens(text: &str, tokenized: Tokenized) -> Parse {
+	let Tokenized { tokens, mut errors } = tokenized;
 	let mut parser = parser::Parser::new(&tokens);
 	grammar::root(&mut parser);
-	let (green, parser_errors) = parser.finish(text, &tokens);
+	let (tree, parser_errors) = parser.finish(text, &tokens);
 
-	let mut errors = lexer_errors;
-	errors.extend(parser_errors);
-	errors.sort_by_key(|error| error.range.start());
+	if !parser_errors.is_empty() {
+		errors.extend(parser_errors);
+		errors.sort_by_key(|error| error.range.start());
+	}
 
-	Parse { green, errors }
+	Parse { tree, errors }
 }
 
 #[cfg(test)]

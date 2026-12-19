@@ -8,7 +8,7 @@ mod expressions;
 mod statements;
 mod ty;
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -448,9 +448,9 @@ fn valid_shader_types() -> String {
 		.join(", ")
 }
 
-fn first_token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
+fn first_token<'t>(node: &SyntaxNode<'t>, kind: SyntaxKind) -> Option<SyntaxToken<'t>> {
 	node.children_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
+		.filter_map(SyntaxElement::into_token)
 		.find(|token| token.kind() == kind)
 }
 
@@ -458,7 +458,7 @@ fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
 	first_token(node, kind).is_some()
 }
 
-fn child(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
+fn child<'t>(node: &SyntaxNode<'t>, kind: SyntaxKind) -> Option<SyntaxNode<'t>> {
 	node.children().find(|candidate| candidate.kind() == kind)
 }
 

@@ -2,6 +2,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
+use clap::ValueEnum;
 use gdshine_linter::Diagnostic;
 use gdshine_syntax::{SyntaxError, TextRange};
 
@@ -35,6 +36,101 @@ impl<'a> From<&'a Diagnostic> for Problem<'a> {
 	}
 }
 
+/// How `check` prints problems.
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub enum OutputFormat {
+	/// Each problem with the lines of source it points at.
+	#[default]
+	Full,
+	/// One line per problem: `path:line:column: level[rule]: message`.
+	Concise,
+	/// GitHub Actions workflow commands, which annotate the problems in pull requests.
+	Github,
+}
+
+/// A one-based line and column, counting columns in characters.
+struct Position {
+	line: usize,
+	column: usize,
+}
+
+fn position(source: &str, offset: usize) -> Position {
+	let before = &source[..offset.min(source.len())];
+	let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+	Position {
+		line: before.matches('\n').count() + 1,
+		column: before[line_start..].chars().count() + 1,
+	}
+}
+
+/// Renders problems in the given format.
+pub fn render<'a>(
+	output_format: OutputFormat,
+	path: &Path,
+	source: &str,
+	problems: impl IntoIterator<Item = Problem<'a>>,
+) -> String {
+	match output_format {
+		OutputFormat::Full => render_problems(path, source, problems),
+		OutputFormat::Concise => problems.into_iter().fold(String::new(), |mut output, problem| {
+			let start = position(source, usize::from(problem.range.start()));
+			let level = if problem.is_error { "error" } else { "warning" };
+			let rule = problem.maybe_rule.map_or_default(|rule| format!("[{rule}]"));
+			let _ = writeln!(
+				output,
+				"{}:{}:{}: {level}{rule}: {}",
+				path.display(),
+				start.line,
+				start.column,
+				problem.message
+			);
+			output
+		}),
+		OutputFormat::Github => problems.into_iter().fold(String::new(), |mut output, problem| {
+			let start = position(source, usize::from(problem.range.start()));
+			let end = position(source, usize::from(problem.range.end()));
+			let level = if problem.is_error { "error" } else { "warning" };
+			let title = match problem.maybe_rule {
+				Some(rule) => format!("gdshine ({rule})"),
+				None => "gdshine".to_owned(),
+			};
+			let _ = writeln!(
+				output,
+				"::{level} file={},line={},col={},endLine={},endColumn={},title={}::{}",
+				escape_github_property(&path.display().to_string()),
+				start.line,
+				start.column,
+				end.line,
+				end.column,
+				escape_github_property(&title),
+				escape_github_data(problem.message)
+			);
+			output
+		}),
+	}
+}
+
+/// Renders a problem that has no location in the source, such as a file that could not be read.
+pub fn render_file_error(output_format: OutputFormat, path: &Path, message: &str) -> String {
+	match output_format {
+		OutputFormat::Full => format!("error: {message}\n\n"),
+		OutputFormat::Concise => format!("{}: error: {message}\n", path.display()),
+		OutputFormat::Github => format!(
+			"::error file={},title=gdshine::{}\n",
+			escape_github_property(&path.display().to_string()),
+			escape_github_data(message)
+		),
+	}
+}
+
+fn escape_github_data(text: &str) -> String {
+	text.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A")
+}
+
+fn escape_github_property(text: &str) -> String {
+	escape_github_data(text).replace(':', "%3A").replace(',', "%2C")
+}
+
 /// Renders problems with the lines of source they point at, as errors or warnings.
 pub fn render_problems<'a>(path: &Path, source: &str, problems: impl IntoIterator<Item = Problem<'a>>) -> String {
 	let renderer = Renderer::styled();
@@ -55,6 +151,10 @@ pub fn render_problems<'a>(path: &Path, source: &str, problems: impl IntoIterato
 		output
 	})
 }
+
+#[cfg(test)]
+#[path = "diagnostics.test.rs"]
+mod tests;
 
 pub fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
 	if count == 1 { singular } else { plural }

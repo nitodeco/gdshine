@@ -7,7 +7,7 @@ use gdshine_linter::{Diagnostic, Rule, Source};
 use gdshine_syntax::SyntaxError;
 use rayon::prelude::*;
 
-use crate::diagnostics::{Problem, plural, render_problems};
+use crate::diagnostics::{OutputFormat, Problem, plural, render, render_file_error};
 use crate::includes::{self, FileIncludes};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 
@@ -19,6 +19,10 @@ pub struct CheckArgs {
 	/// Fix problems that have a safe fix, such as unused variables and unreachable code, and report the rest.
 	#[arg(long)]
 	fix: bool,
+
+	/// How to print problems.
+	#[arg(long, value_enum, default_value_t)]
+	output_format: OutputFormat,
 }
 
 /// How many times fixes are applied to one file. Each round can make more fixes possible, such as a variable that
@@ -149,17 +153,19 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 					.iter()
 					.map(Problem::from)
 					.chain(diagnostics.iter().map(Problem::from));
-				anstream::print!("{}", render_problems(path, source, problems));
+				anstream::print!("{}", render(arguments.output_format, path, source, problems));
 			}
 			CheckOutcome::Unreadable(error) => {
 				failing_file_count += 1;
 				problem_count += 1;
-				anstream::println!("error: could not read {}: {error}\n", path.display());
+				let message = format!("could not read {}: {error}", path.display());
+				anstream::print!("{}", render_file_error(arguments.output_format, path, &message));
 			}
 			CheckOutcome::Unwritable(error) => {
 				failing_file_count += 1;
 				problem_count += 1;
-				anstream::println!("error: could not write {}: {error}\n", path.display());
+				let message = format!("could not write {}: {error}", path.display());
+				anstream::print!("{}", render_file_error(arguments.output_format, path, &message));
 			}
 		}
 	}

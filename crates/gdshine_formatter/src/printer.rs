@@ -1,29 +1,37 @@
-//! Walks the tokens of a syntax tree in order and writes them out with normalized whitespace.
+//! Writes a syntax tree back out with normalized whitespace, in a single pass over its tokens.
+//!
+//! The printer keeps a stack of the nodes it is inside, so it knows each token's context without looking at the
+//! tree around it. Comments and directives are held back until the next significant token, because where they go
+//! depends on the code that follows them.
 
 use std::borrow::Cow;
 
 use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use rowan::WalkEvent;
 
-use crate::layout::{self, LineRole, LineStart};
+use crate::is_statement;
 
 /// Lines that continue a statement are indented two levels deeper than the statement.
 const CONTINUATION_INDENT: usize = 2;
 
 pub(crate) fn print(root: &SyntaxNode) -> String {
-	let mut printer = Printer::default();
+	let mut printer = Printer {
+		output: String::with_capacity(usize::from(root.text_range().len()) + 64),
+		..Printer::default()
+	};
 
-	for token in root
-		.descendants_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-	{
-		match token.kind() {
-			SyntaxKind::Whitespace => printer.source_line_breaks += token.text().matches('\n').count(),
-			SyntaxKind::LineComment | SyntaxKind::BlockComment => printer.comment(&token),
-			SyntaxKind::PreprocessorDirective => printer.directive(&token),
-			_ => printer.significant(&token),
+	for event in root.preorder_with_tokens() {
+		match event {
+			WalkEvent::Enter(rowan::NodeOrToken::Node(node)) => printer.enter(node.kind()),
+			WalkEvent::Leave(rowan::NodeOrToken::Node(_)) => {
+				printer.frames.pop();
+			}
+			WalkEvent::Enter(rowan::NodeOrToken::Token(token)) => printer.token(&token),
+			WalkEvent::Leave(rowan::NodeOrToken::Token(_)) => {}
 		}
 	}
 
+	printer.flush_trivia(None);
 	if !printer.output.is_empty() {
 		printer.output.push('\n');
 	}
@@ -55,30 +63,284 @@ pub(crate) fn token_text(kind: SyntaxKind, text: &str) -> Cow<'_, str> {
 	Cow::Owned(format!("{leading}.{trailing_zero}{fraction_and_rest}"))
 }
 
+/// A node the printer is inside.
+struct Frame {
+	kind: SyntaxKind,
+	/// How many blocks, structs, switches and case clauses enclose the node: its indentation.
+	depth: usize,
+	/// The kind of the significant element before the node in its parent.
+	previous_sibling: Option<SyntaxKind>,
+	/// The kind of the last significant element seen in the node so far.
+	last_child: Option<SyntaxKind>,
+	/// Whether the node's first significant token has been printed.
+	has_started: bool,
+}
+
+/// A token that starts a new line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineStart {
+	indent: usize,
+	role: LineRole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineRole {
+	/// A top-level declaration. Functions are surrounded by blank lines.
+	TopLevel { is_function: bool },
+	/// A statement, struct member, case clause or the body of a control statement.
+	Nested,
+	/// The `}` that closes a block, struct or switch.
+	ClosingBrace,
+}
+
+/// A comment or directive waiting for the next significant token.
+struct PendingTrivia {
+	token: SyntaxToken,
+	line_breaks_before: usize,
+}
+
+/// The previous significant token, for spacing.
+#[derive(Clone, Copy)]
+struct PreviousToken {
+	kind: SyntaxKind,
+	parent_kind: SyntaxKind,
+}
+
 /// The printer's state is a handful of independent facts about what was printed last.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Printer {
 	output: String,
-	/// Line breaks in the input since the last token, comment or directive that was printed.
+	frames: Vec<Frame>,
+	pending_trivia: Vec<PendingTrivia>,
+	/// Line breaks in the input since the last token, comment or directive.
 	source_line_breaks: usize,
+	/// Whether the input had a line break anywhere between the previous significant token and the current one.
+	has_line_break_since_token: bool,
 	/// The indentation of the statement the current line belongs to.
 	statement_indent: usize,
-	/// The last significant token printed, for spacing.
-	previous_token: Option<SyntaxToken>,
+	previous_token: Option<PreviousToken>,
 	/// Whether the last thing printed was a comment, so the next token needs a space or a new line.
 	previous_was_comment: bool,
 	/// Set after a line comment or directive: the next token must go on a new line.
 	must_break: bool,
 	/// Whether the last thing printed opened a block, struct or switch.
 	is_after_opening_brace: bool,
-	/// Whether the last line printed held only a comment or a directive.
+	/// Whether the last line printed held only a comment or a conditional directive.
 	is_after_comment_line: bool,
 	/// Whether a top-level function just ended, so the next top-level line needs a blank line before it.
 	is_after_function: bool,
 }
 
+fn is_braced_container(kind: SyntaxKind) -> bool {
+	matches!(kind, SyntaxKind::Block | SyntaxKind::StructDef | SyntaxKind::SwitchStmt)
+}
+
+fn adds_indentation(kind: SyntaxKind) -> bool {
+	is_braced_container(kind) || matches!(kind, SyntaxKind::CaseClause | SyntaxKind::DefaultClause)
+}
+
+fn is_line_node(kind: SyntaxKind, parent_kind: SyntaxKind) -> bool {
+	match parent_kind {
+		SyntaxKind::Root => true,
+		SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultClause => is_statement(kind),
+		SyntaxKind::StructDef => kind == SyntaxKind::StructField,
+		SyntaxKind::SwitchStmt => matches!(kind, SyntaxKind::CaseClause | SyntaxKind::DefaultClause),
+		_ => false,
+	}
+}
+
+/// Whether a node is the statement controlled by an `if`, `else`, `for`, `while` or `do`.
+fn is_body(kind: SyntaxKind, parent_kind: SyntaxKind, previous_sibling: Option<SyntaxKind>) -> bool {
+	if !is_statement(kind) {
+		return false;
+	}
+
+	match parent_kind {
+		SyntaxKind::IfStmt | SyntaxKind::ForStmt | SyntaxKind::WhileStmt => {
+			previous_sibling == Some(SyntaxKind::RParen)
+		}
+		SyntaxKind::DoWhileStmt => previous_sibling == Some(SyntaxKind::DoKw),
+		SyntaxKind::ElseBranch => previous_sibling == Some(SyntaxKind::ElseKw),
+		_ => false,
+	}
+}
+
 impl Printer {
+	fn enter(&mut self, kind: SyntaxKind) {
+		let frame = match self.frames.last_mut() {
+			Some(parent) => {
+				let previous_sibling = parent.last_child.replace(kind);
+				Frame {
+					kind,
+					depth: parent.depth + usize::from(adds_indentation(parent.kind)),
+					previous_sibling,
+					last_child: None,
+					has_started: false,
+				}
+			}
+			None => Frame {
+				kind,
+				depth: 0,
+				previous_sibling: None,
+				last_child: None,
+				has_started: false,
+			},
+		};
+		self.frames.push(frame);
+	}
+
+	fn token(&mut self, token: &SyntaxToken) {
+		match token.kind() {
+			SyntaxKind::Whitespace => {
+				let line_breaks = token.text().bytes().filter(|&byte| byte == b'\n').count();
+				self.source_line_breaks += line_breaks;
+				self.has_line_break_since_token |= line_breaks > 0;
+			}
+			SyntaxKind::LineComment | SyntaxKind::BlockComment | SyntaxKind::PreprocessorDirective => {
+				self.pending_trivia.push(PendingTrivia {
+					token: token.clone(),
+					line_breaks_before: self.source_line_breaks,
+				});
+				self.source_line_breaks = 0;
+			}
+			_ => self.significant(token),
+		}
+	}
+
+	/// The frames whose first significant token is the current one: the nodes it starts.
+	fn first_unstarted_frame(&self) -> usize {
+		self.frames
+			.iter()
+			.rposition(|frame| frame.has_started)
+			.map_or(0, |index| index + 1)
+	}
+
+	/// Where the current token goes: on a new line (and at which indentation), or on the current line.
+	fn line_start(&self, kind: SyntaxKind) -> Option<LineStart> {
+		let has_source_line_break = self.has_line_break_since_token || self.output.is_empty();
+		let top = self.frames.last()?;
+
+		match kind {
+			SyntaxKind::RBrace if is_braced_container(top.kind) => {
+				let is_empty = self.is_after_opening_brace && self.pending_trivia.is_empty();
+				return (!is_empty).then_some(LineStart {
+					indent: top.depth,
+					role: LineRole::ClosingBrace,
+				});
+			}
+			SyntaxKind::ElseKw | SyntaxKind::WhileKw
+				if matches!(top.kind, SyntaxKind::ElseBranch | SyntaxKind::DoWhileStmt) =>
+			{
+				let follows_block = self
+					.previous_token
+					.is_some_and(|previous| previous.kind == SyntaxKind::RBrace);
+				return (!follows_block).then_some(LineStart {
+					indent: top.depth,
+					role: LineRole::Nested,
+				});
+			}
+			_ => {}
+		}
+
+		let starting_frames = || {
+			let first_unstarted = self.first_unstarted_frame().max(1);
+			self.frames[first_unstarted - 1..].windows(2)
+		};
+
+		if let Some([parent, frame]) =
+			starting_frames().find(|pair| matches!(pair, [parent, frame] if is_line_node(frame.kind, parent.kind)))
+		{
+			let role = if parent.kind == SyntaxKind::Root {
+				LineRole::TopLevel {
+					is_function: frame.kind == SyntaxKind::FnDef,
+				}
+			} else {
+				LineRole::Nested
+			};
+			return Some(LineStart {
+				indent: frame.depth,
+				role,
+			});
+		}
+
+		let [parent, frame] = starting_frames()
+			.find(|pair| matches!(pair, [parent, frame] if is_body(frame.kind, parent.kind, frame.previous_sibling)))?
+		else {
+			return None;
+		};
+
+		let is_braced = frame.kind == SyntaxKind::Block;
+		if is_braced || !has_source_line_break {
+			return None;
+		}
+
+		let is_else_if = frame.kind == SyntaxKind::IfStmt && parent.kind == SyntaxKind::ElseBranch;
+		let indent = if is_else_if { parent.depth } else { parent.depth + 1 };
+
+		Some(LineStart {
+			indent,
+			role: LineRole::Nested,
+		})
+	}
+
+	fn significant(&mut self, token: &SyntaxToken) {
+		let kind = token.kind();
+		let maybe_line_start = self.line_start(kind);
+		self.flush_trivia(maybe_line_start);
+
+		let has_source_line_break = self.source_line_breaks > 0 || self.output.is_empty();
+		let parent_kind = self.frames.last().map_or(SyntaxKind::Root, |frame| frame.kind);
+
+		if let Some(line_start) = maybe_line_start {
+			let blank_lines = self.blank_lines_before(line_start);
+			self.start_line(line_start.indent, blank_lines);
+			self.statement_indent = line_start.indent;
+			self.is_after_comment_line = false;
+			if line_start.indent == 0 && line_start.role != LineRole::ClosingBrace {
+				self.is_after_function = false;
+			}
+		} else if self.must_break || (has_source_line_break && keeps_line_break_before(kind, parent_kind)) {
+			let closes_continuation = matches!(kind, SyntaxKind::RParen | SyntaxKind::RBracket);
+			let indent = if closes_continuation {
+				self.statement_indent
+			} else {
+				self.statement_indent + CONTINUATION_INDENT
+			};
+			self.start_line(indent, 0);
+		} else if self.needs_space_before(kind, parent_kind) {
+			self.output.push(' ');
+		}
+
+		self.output.push_str(&token_text(kind, token.text()));
+
+		self.is_after_opening_brace = kind == SyntaxKind::LBrace && is_braced_container(parent_kind);
+		if kind == SyntaxKind::RBrace && self.closes_top_level_function() {
+			self.is_after_function = true;
+		}
+
+		let first_unstarted = self.first_unstarted_frame();
+		for frame in &mut self.frames[first_unstarted..] {
+			frame.has_started = true;
+		}
+		if let Some(top) = self.frames.last_mut() {
+			top.last_child = Some(kind);
+		}
+
+		self.source_line_breaks = 0;
+		self.has_line_break_since_token = false;
+		self.previous_was_comment = false;
+		self.previous_token = Some(PreviousToken { kind, parent_kind });
+	}
+
+	fn closes_top_level_function(&self) -> bool {
+		let mut enclosing = self.frames.iter().rev().map(|frame| frame.kind);
+
+		enclosing.next() == Some(SyntaxKind::Block)
+			&& enclosing.next() == Some(SyntaxKind::FnDef)
+			&& enclosing.next() == Some(SyntaxKind::Root)
+	}
+
 	fn source_blank_lines(&self) -> usize {
 		self.source_line_breaks.saturating_sub(1).min(1)
 	}
@@ -97,40 +359,6 @@ impl Printer {
 		self.must_break = false;
 	}
 
-	fn significant(&mut self, token: &SyntaxToken) {
-		let has_source_line_break = self.source_line_breaks > 0 || self.output.is_empty();
-
-		if let Some(line_start) = layout::line_start(token, has_source_line_break) {
-			let blank_lines = self.blank_lines_before(line_start);
-			self.start_line(line_start.indent, blank_lines);
-			self.statement_indent = line_start.indent;
-			self.is_after_comment_line = false;
-			if line_start.indent == 0 && line_start.role != LineRole::ClosingBrace {
-				self.is_after_function = false;
-			}
-		} else if self.must_break || (has_source_line_break && keeps_line_break_before(token)) {
-			let closes_continuation = matches!(token.kind(), SyntaxKind::RParen | SyntaxKind::RBracket);
-			let indent = if closes_continuation {
-				self.statement_indent
-			} else {
-				self.statement_indent + CONTINUATION_INDENT
-			};
-			self.start_line(indent, 0);
-		} else if self.needs_space_before(token) {
-			self.output.push(' ');
-		}
-
-		self.output.push_str(&token_text(token.kind(), token.text()));
-
-		self.is_after_opening_brace = token.kind() == SyntaxKind::LBrace && layout::is_structural_brace(token);
-		if token.kind() == SyntaxKind::RBrace && closes_top_level_function(token) {
-			self.is_after_function = true;
-		}
-		self.source_line_breaks = 0;
-		self.previous_was_comment = false;
-		self.previous_token = Some(token.clone());
-	}
-
 	fn blank_lines_before(&self, line_start: LineStart) -> usize {
 		match line_start.role {
 			LineRole::ClosingBrace => 0,
@@ -143,17 +371,40 @@ impl Printer {
 		}
 	}
 
-	fn comment(&mut self, comment: &SyntaxToken) {
+	/// Prints the comments and directives held back before the next significant token, whose line start is given.
+	fn flush_trivia(&mut self, next_line_start: Option<LineStart>) {
+		if self.pending_trivia.is_empty() {
+			return;
+		}
+
+		let line_breaks_after = self.source_line_breaks;
+		for pending in std::mem::take(&mut self.pending_trivia) {
+			self.source_line_breaks = pending.line_breaks_before;
+			if pending.token.kind() == SyntaxKind::PreprocessorDirective {
+				self.directive(&pending.token);
+			} else {
+				self.comment(&pending.token, next_line_start);
+			}
+		}
+		self.source_line_breaks = line_breaks_after;
+	}
+
+	fn comment(&mut self, comment: &SyntaxToken, next_line_start: Option<LineStart>) {
 		let is_own_line = self.source_line_breaks > 0 || self.output.is_empty();
 
 		if is_own_line {
-			let next_token = next_significant_token(comment);
-			let indent = next_token.as_ref().map_or(0, |token| self.comment_indent(token));
+			let indent = match next_line_start {
+				Some(LineStart {
+					indent,
+					role: LineRole::ClosingBrace,
+				}) => indent + 1,
+				Some(line_start) => line_start.indent,
+				None if self.frames.is_empty() => 0,
+				None => self.statement_indent + CONTINUATION_INDENT,
+			};
 			let is_top_level_group_start = indent == 0 && !self.is_after_comment_line;
-			let starts_function_group = next_token
-				.as_ref()
-				.and_then(|token| layout::line_start(token, true))
-				.is_some_and(|line_start| line_start.role == LineRole::TopLevel { is_function: true });
+			let starts_function_group =
+				next_line_start.is_some_and(|line_start| line_start.role == LineRole::TopLevel { is_function: true });
 			let blank_lines = if is_top_level_group_start && (starts_function_group || self.is_after_function) {
 				1
 			} else {
@@ -165,7 +416,7 @@ impl Printer {
 			if indent == 0 {
 				self.is_after_function = false;
 			}
-			self.output.push_str(&reindent_comment(comment.text(), indent));
+			push_reindented_comment(&mut self.output, comment.text(), indent);
 		} else {
 			self.output.push(' ');
 			self.output.push_str(comment.text().trim_end());
@@ -175,18 +426,6 @@ impl Printer {
 		self.is_after_opening_brace = false;
 		self.previous_was_comment = true;
 		self.source_line_breaks = 0;
-	}
-
-	/// The indentation of a comment on its own line: that of the code after it.
-	fn comment_indent(&self, next_token: &SyntaxToken) -> usize {
-		match layout::line_start(next_token, true) {
-			Some(LineStart {
-				indent,
-				role: LineRole::ClosingBrace,
-			}) => indent + 1,
-			Some(line_start) => line_start.indent,
-			None => self.statement_indent + CONTINUATION_INDENT,
-		}
 	}
 
 	fn directive(&mut self, directive: &SyntaxToken) {
@@ -210,24 +449,19 @@ impl Printer {
 		self.previous_was_comment = true;
 	}
 
-	fn needs_space_before(&self, token: &SyntaxToken) -> bool {
+	fn needs_space_before(&self, kind: SyntaxKind, parent_kind: SyntaxKind) -> bool {
 		if self.previous_was_comment {
 			return true;
 		}
 
-		let Some(previous) = &self.previous_token else {
+		let Some(previous) = self.previous_token else {
 			return false;
 		};
 
-		let kind = token.kind();
-		let parent_kind = token.parent().map(|parent| parent.kind());
-		let previous_kind = previous.kind();
-		let previous_parent_kind = previous.parent().map(|parent| parent.kind());
-
 		let is_previous_prefix_operator =
-			previous_parent_kind == Some(SyntaxKind::PrefixExpr) && previous_kind != SyntaxKind::LParen;
+			previous.parent_kind == SyntaxKind::PrefixExpr && previous.kind != SyntaxKind::LParen;
 		if matches!(
-			previous_kind,
+			previous.kind,
 			SyntaxKind::LParen | SyntaxKind::LBracket | SyntaxKind::Dot
 		) || is_previous_prefix_operator
 		{
@@ -241,59 +475,39 @@ impl Printer {
 			| SyntaxKind::Comma
 			| SyntaxKind::Semicolon
 			| SyntaxKind::Dot => false,
-			SyntaxKind::PlusPlus | SyntaxKind::MinusMinus => parent_kind != Some(SyntaxKind::PostfixExpr),
-			SyntaxKind::LParen => !matches!(previous_kind, SyntaxKind::Ident | SyntaxKind::RBracket),
-			SyntaxKind::Colon => !matches!(parent_kind, Some(SyntaxKind::CaseClause | SyntaxKind::DefaultClause)),
-			SyntaxKind::RBrace => previous_kind != SyntaxKind::LBrace && parent_kind != Some(SyntaxKind::InitList),
-			_ => !(previous_kind == SyntaxKind::LBrace && previous_parent_kind == Some(SyntaxKind::InitList)),
+			SyntaxKind::PlusPlus | SyntaxKind::MinusMinus => parent_kind != SyntaxKind::PostfixExpr,
+			SyntaxKind::LParen => !matches!(previous.kind, SyntaxKind::Ident | SyntaxKind::RBracket),
+			SyntaxKind::Colon => !matches!(parent_kind, SyntaxKind::CaseClause | SyntaxKind::DefaultClause),
+			SyntaxKind::RBrace => previous.kind != SyntaxKind::LBrace && parent_kind != SyntaxKind::InitList,
+			_ => !(previous.kind == SyntaxKind::LBrace && previous.parent_kind == SyntaxKind::InitList),
 		}
 	}
 }
 
-/// Whether a line break the input has before `token` is kept. Punctuation that ends a line moves up instead.
-fn keeps_line_break_before(token: &SyntaxToken) -> bool {
-	match token.kind() {
+/// Whether a line break the input has before a token is kept. Punctuation that ends a line moves up instead.
+fn keeps_line_break_before(kind: SyntaxKind, parent_kind: SyntaxKind) -> bool {
+	match kind {
 		SyntaxKind::Semicolon | SyntaxKind::Comma => false,
-		SyntaxKind::LBrace => !layout::is_structural_brace(token),
+		SyntaxKind::LBrace => !is_braced_container(parent_kind),
 		_ => true,
 	}
 }
 
-fn closes_top_level_function(token: &SyntaxToken) -> bool {
-	token.parent().is_some_and(|block| {
-		block.kind() == SyntaxKind::Block
-			&& block.parent().is_some_and(|function| {
-				function.kind() == SyntaxKind::FnDef
-					&& function.parent().is_some_and(|root| root.kind() == SyntaxKind::Root)
-			})
-	})
-}
-
-fn next_significant_token(token: &SyntaxToken) -> Option<SyntaxToken> {
-	std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|candidate| !candidate.kind().is_trivia())
-}
-
-/// Re-indents the follow-up lines of a block comment that start with `*`, so doc comments line up.
-fn reindent_comment(text: &str, indent: usize) -> String {
+/// Writes a comment, re-indenting the follow-up lines of a block comment that start with `*` so doc comments line up.
+fn push_reindented_comment(output: &mut String, text: &str, indent: usize) {
 	let text = text.trim_end();
-	if !text.contains('\n') {
-		return text.to_owned();
-	}
+	let mut lines = text.split('\n');
+	output.push_str(lines.next().unwrap_or_default().trim_end());
 
-	let mut lines = text.lines();
-	let first_line = lines.next().unwrap_or_default().trim_end();
-	let indentation = "\t".repeat(indent);
-
-	lines.fold(first_line.to_owned(), |mut reindented, line| {
-		reindented.push('\n');
+	for line in lines {
+		output.push('\n');
 		let trimmed = line.trim_start();
 		if trimmed.starts_with('*') {
-			reindented.push_str(&indentation);
-			reindented.push(' ');
-			reindented.push_str(trimmed.trim_end());
+			output.extend(std::iter::repeat_n('\t', indent));
+			output.push(' ');
+			output.push_str(trimmed.trim_end());
 		} else {
-			reindented.push_str(line.trim_end());
+			output.push_str(line.trim_end());
 		}
-		reindented
-	})
+	}
 }

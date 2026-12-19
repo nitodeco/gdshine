@@ -1,6 +1,5 @@
 //! Formats Godot shaders following Godot's shaders style guide.
 
-mod layout;
 mod printer;
 
 use gdshine_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
@@ -28,8 +27,7 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 	let formatted = printer::print(&parsed.syntax());
 
 	let reparsed = parse(&formatted);
-	let has_same_meaning =
-		reparsed.errors().is_empty() && significant_texts(&parsed.syntax()) == significant_texts(&reparsed.syntax());
+	let has_same_meaning = reparsed.errors().is_empty() && has_same_tokens(&parsed.syntax(), &reparsed.syntax());
 	if !has_same_meaning {
 		return Err(FormatError::ChangedMeaning);
 	}
@@ -37,12 +35,30 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 	Ok(formatted)
 }
 
-fn significant_texts(root: &SyntaxNode) -> Vec<String> {
+/// Whether two trees have the same significant tokens, comparing the original as the printer writes it.
+fn has_same_tokens(original: &SyntaxNode, formatted: &SyntaxNode) -> bool {
+	let mut original_tokens = significant_tokens(original);
+	let mut formatted_tokens = significant_tokens(formatted);
+
+	loop {
+		match (original_tokens.next(), formatted_tokens.next()) {
+			(None, None) => return true,
+			(Some(original_token), Some(formatted_token)) => {
+				let is_same = original_token.kind() == formatted_token.kind()
+					&& printer::token_text(original_token.kind(), original_token.text()) == formatted_token.text();
+				if !is_same {
+					return false;
+				}
+			}
+			_ => return false,
+		}
+	}
+}
+
+fn significant_tokens(root: &SyntaxNode) -> impl Iterator<Item = gdshine_syntax::SyntaxToken> {
 	root.descendants_with_tokens()
 		.filter_map(rowan::NodeOrToken::into_token)
 		.filter(|token| !token.kind().is_trivia())
-		.map(|token| printer::token_text(token.kind(), token.text()).into_owned())
-		.collect()
 }
 
 pub(crate) fn is_statement(kind: SyntaxKind) -> bool {

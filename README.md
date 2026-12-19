@@ -34,6 +34,12 @@ gdshine reads `gdshine.toml` from the current directory or the nearest parent di
 extensions = ["gdshader", "gdshaderinc"]
 ```
 
+## Performance
+
+On an Apple M1 Pro, gdshine checks 600 shaders (51,800 lines) in about 25 ms and verifies their formatting in about 31 ms, using under 8 MB of memory. The release binary is about 1.7 MB.
+
+Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
+
 ## Building from source
 
 ```bash

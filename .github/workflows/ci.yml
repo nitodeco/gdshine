@@ -107,3 +107,21 @@ jobs:
 
       - name: Test
         run: ./godot --headless --path editors/godot --script test/test_gdshine.gd
+
+  action:
+    name: GitHub Action on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./
+        with:
+          args: check benchmarks/shaders
+
+      - uses: ./
+        with:
+          args: format --check benchmarks/shaders

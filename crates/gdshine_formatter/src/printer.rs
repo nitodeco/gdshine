@@ -78,6 +78,9 @@ struct Frame {
 struct LineStart {
 	indent: usize,
 	role: LineRole,
+	/// The frame of the statement the line holds, when it is the body of a control statement without braces. What
+	/// is inside it is indented from there.
+	maybe_body_frame: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +229,7 @@ impl<'a> Printer<'a> {
 				return (!is_empty).then_some(LineStart {
 					indent: top.depth,
 					role: LineRole::ClosingBrace,
+					maybe_body_frame: None,
 				});
 			}
 			SyntaxKind::ElseKw | SyntaxKind::WhileKw
@@ -237,6 +241,7 @@ impl<'a> Printer<'a> {
 				return (!follows_block).then_some(LineStart {
 					indent: top.depth,
 					role: LineRole::Nested,
+					maybe_body_frame: None,
 				});
 			}
 			_ => {}
@@ -260,12 +265,15 @@ impl<'a> Printer<'a> {
 			return Some(LineStart {
 				indent: frame.depth,
 				role,
+				maybe_body_frame: None,
 			});
 		}
 
-		let [parent, frame] = starting_frames()
-			.find(|pair| matches!(pair, [parent, frame] if is_body(frame.kind, parent.kind, frame.previous_sibling)))?
-		else {
+		let first_candidate = self.first_unstarted_frame().max(1) - 1;
+		let body_offset = starting_frames().position(
+			|pair| matches!(pair, [parent, frame] if is_body(frame.kind, parent.kind, frame.previous_sibling)),
+		)?;
+		let [parent, frame] = &self.frames[first_candidate + body_offset..first_candidate + body_offset + 2] else {
 			return None;
 		};
 
@@ -280,6 +288,7 @@ impl<'a> Printer<'a> {
 		Some(LineStart {
 			indent,
 			role: LineRole::Nested,
+			maybe_body_frame: Some(first_candidate + body_offset + 1),
 		})
 	}
 
@@ -291,6 +300,9 @@ impl<'a> Printer<'a> {
 		let parent_kind = self.frames.last().map_or(SyntaxKind::Root, |frame| frame.kind);
 
 		if let Some(line_start) = maybe_line_start {
+			if let Some(body_frame) = line_start.maybe_body_frame.and_then(|index| self.frames.get_mut(index)) {
+				body_frame.depth = line_start.indent;
+			}
 			let blank_lines = self.blank_lines_before(line_start);
 			self.start_line(line_start.indent, blank_lines);
 			self.statement_indent = line_start.indent;
@@ -299,8 +311,12 @@ impl<'a> Printer<'a> {
 				self.is_after_function = false;
 			}
 		} else if self.must_break || (has_source_line_break && keeps_line_break_before(kind, parent_kind)) {
-			let closes_continuation = matches!(kind, SyntaxKind::RParen | SyntaxKind::RBracket);
-			let indent = if closes_continuation {
+			// Closing brackets line up with the statement, and so does a `{` that a comment keeps off its line.
+			let is_at_statement_indent = matches!(
+				kind,
+				SyntaxKind::RParen | SyntaxKind::RBracket | SyntaxKind::RBrace | SyntaxKind::LBrace
+			);
+			let indent = if is_at_statement_indent {
 				self.statement_indent
 			} else {
 				self.statement_indent + CONTINUATION_INDENT
@@ -395,6 +411,7 @@ impl<'a> Printer<'a> {
 				Some(LineStart {
 					indent,
 					role: LineRole::ClosingBrace,
+					..
 				}) => indent + 1,
 				Some(line_start) => line_start.indent,
 				None if self.frames.is_empty() => 0,
@@ -439,7 +456,7 @@ impl<'a> Printer<'a> {
 		};
 
 		self.start_line(0, blank_lines);
-		self.output.push_str(text);
+		self.output.push_str(&text.replace("\r\n", "\n"));
 		self.must_break = true;
 		self.is_after_opening_brace = false;
 		self.is_after_comment_line = opens_condition;
@@ -498,7 +515,11 @@ fn would_merge(previous: SyntaxKind, next: SyntaxKind) -> bool {
 fn keeps_line_break_before(kind: SyntaxKind, parent_kind: SyntaxKind) -> bool {
 	match kind {
 		SyntaxKind::Semicolon | SyntaxKind::Comma => false,
-		SyntaxKind::LBrace => !is_braced_container(parent_kind),
+		// The braces of a block with nothing in it stay together.
+		SyntaxKind::LBrace | SyntaxKind::RBrace => !is_braced_container(parent_kind),
+		// These follow the `}` of a block when they get here; otherwise they start a line of their own.
+		SyntaxKind::ElseKw => parent_kind != SyntaxKind::ElseBranch,
+		SyntaxKind::WhileKw => parent_kind != SyntaxKind::DoWhileStmt,
 		_ => true,
 	}
 }

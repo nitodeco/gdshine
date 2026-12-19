@@ -63,3 +63,11 @@ fn keeps_space_between_integer_and_member() {
 		Ok("void f() {\n\tx = 2 .y;\n}\n".to_owned())
 	);
 }
+
+#[test]
+fn converts_line_endings_inside_directives() {
+	assert_eq!(
+		format("#define SUM(a, b) \\\r\n\t((a) + (b))\r\nvoid f() {\r\n}\r\n"),
+		Ok("#define SUM(a, b) \\\n\t((a) + (b))\n\nvoid f() {}\n".to_owned())
+	);
+}

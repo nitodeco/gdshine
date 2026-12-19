@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
@@ -11,7 +12,8 @@ use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 
 #[derive(Args)]
 pub struct FormatArgs {
-	/// Files or directories to format. Defaults to the current directory.
+	/// Files or directories to format. Defaults to the current directory. Pass `-` to format standard input to
+	/// standard output.
 	paths: Vec<PathBuf>,
 
 	/// Don't write anything; list the files that would change and fail if there are any.
@@ -26,6 +28,10 @@ enum FormatOutcome {
 }
 
 pub fn run(arguments: &FormatArgs) -> ExitCode {
+	if matches!(arguments.paths.as_slice(), [path] if path.as_os_str() == "-") {
+		return format_stdin(arguments.check);
+	}
+
 	let shader_files = match files::discover(&arguments.paths) {
 		Ok(workspace) => workspace.files,
 		Err(message) => {
@@ -82,6 +88,44 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 		ExitCode::from(EXIT_CODE_FAILURE)
 	} else {
 		ExitCode::SUCCESS
+	}
+}
+
+/// Formats standard input to standard output, for editors. With `--check`, prints nothing and fails if it would change.
+fn format_stdin(is_check_only: bool) -> ExitCode {
+	let mut source = String::new();
+	if let Err(error) = std::io::stdin().read_to_string(&mut source) {
+		anstream::eprintln!("error: could not read standard input: {error}");
+		return ExitCode::from(EXIT_CODE_ERROR);
+	}
+
+	match gdshine_formatter::format(&source) {
+		Ok(formatted) if is_check_only => {
+			if formatted == source {
+				ExitCode::SUCCESS
+			} else {
+				ExitCode::from(EXIT_CODE_FAILURE)
+			}
+		}
+		Ok(formatted) => match std::io::stdout().write_all(formatted.as_bytes()) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(error) => {
+				anstream::eprintln!("error: could not write standard output: {error}");
+				ExitCode::from(EXIT_CODE_ERROR)
+			}
+		},
+		Err(FormatError::Syntax(errors)) => {
+			let stdin_path = Path::new("<stdin>");
+			anstream::eprint!(
+				"{}",
+				render_problems(stdin_path, &source, errors.iter().map(Problem::from))
+			);
+			ExitCode::from(EXIT_CODE_FAILURE)
+		}
+		Err(FormatError::ChangedMeaning) => {
+			anstream::eprintln!("error: formatting standard input would change its meaning. This is a bug in gdshine.");
+			ExitCode::from(EXIT_CODE_FAILURE)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@ cargo install --locked --git https://github.com/nitodeco/gdshine gdshine
 gdshine check              # report syntax errors and lint problems in every shader under the current directory
 gdshine format             # format shaders in place
 gdshine format --check     # list shaders that aren't formatted, without changing them
+gdshine format -           # format standard input to standard output, for editors
 ```
 
 Pass files or directories to work on those instead. Directories are searched recursively, skipping hidden files and anything in `.gitignore`.

@@ -115,7 +115,7 @@ Line breaks you put inside a statement are kept, with continuation lines indente
 
 ## Configuration
 
-gdshine reads `gdshine.toml` from the current directory or the nearest parent directory.
+gdshine reads `gdshine.toml` from the first path it's given, or the current directory, or the nearest parent directory.
 
 ```toml
 # File extensions to treat as shaders. Defaults to ["gdshader", "gdshaderinc"].

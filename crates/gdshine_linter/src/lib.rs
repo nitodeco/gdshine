@@ -197,13 +197,21 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 /// when it doesn't.
 #[must_use]
 pub fn check(source: &Source<'_>) -> Report {
-	let parsed = gdshine_syntax::parse(source.text);
+	let tokenized = gdshine_syntax::tokenize(source.text);
+	let parsed = gdshine_syntax::parse_token_slice(source.text, &tokenized.tokens, tokenized.errors);
 	let root = parsed.syntax();
 	let semantic::Analysis {
 		maybe_syntax_errors,
 		diagnostics: semantic_diagnostics,
 		maybe_included_texts,
-	} = semantic::analyze(&parsed, source.name, source.text, source.resolver, source.is_include);
+	} = semantic::analyze(
+		&parsed,
+		&tokenized.tokens,
+		source.name,
+		source.text,
+		source.resolver,
+		source.is_include,
+	);
 	let syntax_errors = maybe_syntax_errors.unwrap_or_else(|| parsed.errors().to_vec());
 
 	let trivia = Trivia::scan(&root);

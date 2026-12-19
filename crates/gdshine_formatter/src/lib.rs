@@ -2,7 +2,7 @@
 
 mod printer;
 
-use gdshine_syntax::{SyntaxError, SyntaxKind, Tokenized, parse, tokenize};
+use gdshine_syntax::{SyntaxError, SyntaxKind, Tokenized, Tree, parse, tokenize};
 
 /// Why a shader could not be formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 
 	let formatted = printer::print(parsed.tree());
 
-	if !has_same_tokens(text, &formatted) {
+	if formatted != text && !has_same_tokens(parsed.tree(), &formatted) {
 		return Err(FormatError::ChangedMeaning);
 	}
 
@@ -35,8 +35,12 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 
 /// Whether the formatted text has the same significant tokens as the original, as the printer writes them.
 /// The parser only looks at significant tokens, so equal tokens mean an equal parse.
-fn has_same_tokens(original: &str, formatted: &str) -> bool {
-	let mut original_tokens = significant_tokens(original);
+fn has_same_tokens(original: &Tree, formatted: &str) -> bool {
+	let mut original_tokens = original
+		.root()
+		.tokens()
+		.filter(|token| !token.kind().is_trivia())
+		.map(|token| (token.kind(), token.text()));
 	let mut formatted_tokens = significant_tokens(formatted);
 
 	loop {

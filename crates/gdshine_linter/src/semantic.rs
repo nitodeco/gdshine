@@ -69,6 +69,7 @@ pub(crate) struct Analysis<'a> {
 #[must_use]
 pub(crate) fn analyze<'a>(
 	parsed: &Parse,
+	tokens: &[Token],
 	name: &'a str,
 	source: &'a str,
 	resolver: &dyn IncludeResolver,
@@ -76,14 +77,7 @@ pub(crate) fn analyze<'a>(
 ) -> Analysis<'a> {
 	let root = parsed.syntax();
 	let has_syntax_errors = !parsed.errors().is_empty();
-	let tokens: Vec<Token> = root
-		.tokens()
-		.map(|token| Token {
-			kind: token.kind(),
-			len: token.text_range().len(),
-		})
-		.collect();
-	let preprocessed = preprocess_tokens(name, source, &tokens, resolver);
+	let preprocessed = preprocess_tokens(name, source, tokens, resolver);
 	let mut diagnostics: Vec<Diagnostic> = preprocessed
 		.errors
 		.iter()

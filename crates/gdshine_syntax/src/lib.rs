@@ -61,10 +61,15 @@ pub fn parse(text: &str) -> Parse {
 /// Parses a shader that is already split into tokens, as [`tokenize`] does.
 #[must_use]
 pub fn parse_tokens(text: &str, tokenized: Tokenized) -> Parse {
-	let Tokenized { tokens, mut errors } = tokenized;
-	let mut parser = parser::Parser::new(&tokens);
+	parse_token_slice(text, &tokenized.tokens, tokenized.errors)
+}
+
+/// Parses a shader from an already-tokenized slice, keeping the tokens available to the caller.
+#[must_use]
+pub fn parse_token_slice(text: &str, tokens: &[Token], mut errors: Vec<SyntaxError>) -> Parse {
+	let mut parser = parser::Parser::new(tokens);
 	grammar::root(&mut parser);
-	let (tree, parser_errors) = parser.finish(text, &tokens);
+	let (tree, parser_errors) = parser.finish(text, tokens);
 
 	if !parser_errors.is_empty() {
 		errors.extend(parser_errors);

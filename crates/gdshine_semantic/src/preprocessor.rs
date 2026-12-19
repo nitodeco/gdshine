@@ -197,6 +197,7 @@ pub fn preprocess_tokens<'a>(
 			})
 			.collect(),
 		included: HashSet::default(),
+		include_stack: vec![name.to_owned()],
 		include_depth: 0,
 	};
 	preprocessor.included.insert(name.to_owned());
@@ -228,6 +229,15 @@ struct Condition {
 	range: Range<usize>,
 }
 
+/// Whether `text` is a single valid shader identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn is_valid_identifier(text: &str) -> bool {
+	let mut chars = text.chars();
+	chars
+		.next()
+		.is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+		&& chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
 struct Preprocessor<'a, 'r> {
 	resolver: &'r dyn IncludeResolver,
 	/// The preprocessed code so far.
@@ -235,6 +245,7 @@ struct Preprocessor<'a, 'r> {
 	output: Preprocessed<'a>,
 	macros: HashMap<String, Macro>,
 	included: HashSet<String>,
+	include_stack: Vec<String>,
 	include_depth: usize,
 }
 
@@ -371,7 +382,11 @@ impl Preprocessor<'_, '_> {
 					self.error(file, range, "Unmatched 'elif' directive.");
 					return;
 				};
-				let can_take = condition.is_parent_active && !condition.was_taken && !condition.has_else;
+				if condition.has_else {
+					self.error(file, range, "Unmatched 'elif' directive.");
+					return;
+				}
+				let can_take = condition.is_parent_active && !condition.was_taken;
 				let is_taken = can_take && self.condition_value(file, &range, "if", argument);
 				if let Some(condition) = conditions.last_mut() {
 					condition.is_active = is_taken;
@@ -383,6 +398,14 @@ impl Preprocessor<'_, '_> {
 					self.error(file, range, "Unmatched 'else' directive.");
 					return;
 				};
+				if condition.has_else {
+					self.error(file, range, "Unmatched 'else' directive.");
+					return;
+				}
+				if !argument.is_empty() {
+					self.error(file, range, "Invalid 'else' directive.");
+					return;
+				}
 				condition.is_active = condition.is_parent_active && !condition.was_taken;
 				condition.was_taken = true;
 				condition.has_else = true;
@@ -390,12 +413,16 @@ impl Preprocessor<'_, '_> {
 			"endif" => {
 				if conditions.pop().is_none() {
 					self.error(file, range, "Unmatched 'endif' directive.");
+				} else if !argument.is_empty() {
+					self.error(file, range, "Invalid 'endif' directive.");
 				}
 			}
 			_ if !is_active => {}
 			"define" => self.define(file, range, argument),
 			"undef" => {
-				if BUILTIN_DEFINES.iter().any(|(builtin, _)| *builtin == argument) {
+				if !is_valid_identifier(argument) {
+					self.error(file, range, "Invalid 'undef' directive.");
+				} else if BUILTIN_DEFINES.iter().any(|(builtin, _)| *builtin == argument) {
 					self.error(file, range, "Cannot use 'undef' on built-in define.");
 				} else {
 					self.macros.remove(argument);
@@ -406,7 +433,11 @@ impl Preprocessor<'_, '_> {
 				let message = argument.trim_matches('"');
 				self.error(file, range, message.to_owned());
 			}
-			"pragma" => {}
+			"pragma" => {
+				if argument != "disable_preprocessor" {
+					self.error(file, range, "Invalid 'pragma' directive.");
+				}
+			}
 			_ => self.error(file, range, "Unknown directive."),
 		}
 	}
@@ -416,8 +447,7 @@ impl Preprocessor<'_, '_> {
 			.find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
 			.unwrap_or(argument.len());
 		let (name, rest) = argument.split_at(name_length);
-		let is_valid_name = name.starts_with(|character: char| character.is_ascii_alphabetic() || character == '_');
-		if !is_valid_name {
+		if !is_valid_identifier(name) {
 			self.error(file, range, "Invalid macro name.");
 			return;
 		}
@@ -428,11 +458,28 @@ impl Preprocessor<'_, '_> {
 					self.error(file, range, "Invalid macro argument list.");
 					return;
 				};
-				let parameters: Vec<String> = parameter_list
-					.split(',')
-					.map(|parameter| parameter.trim().to_owned())
-					.filter(|parameter| !parameter.is_empty())
-					.collect();
+				let parameters = if parameter_list.trim().is_empty() {
+					Vec::new()
+				} else {
+					let mut parsed = Vec::new();
+					for raw in parameter_list.split(',') {
+						let trimmed = raw.trim();
+						if trimmed.is_empty() {
+							self.error(file, range, "Invalid macro argument list.");
+							return;
+						}
+						if trimmed.chars().any(char::is_whitespace) {
+							self.error(file, range, "Expected a comma in the macro argument list.");
+							return;
+						}
+						if !is_valid_identifier(trimmed) {
+							self.error(file, range, "Invalid argument name.");
+							return;
+						}
+						parsed.push(trimmed.to_owned());
+					}
+					parsed
+				};
 				(Some(parameters), body)
 			}
 			None => (None, rest),
@@ -444,6 +491,14 @@ impl Preprocessor<'_, '_> {
 		}
 
 		let body = body.trim();
+		if body.starts_with(TOKEN_PASTE) {
+			self.error(file, range, "'##' must not appear at beginning of macro expansion.");
+			return;
+		}
+		if body.ends_with(TOKEN_PASTE) {
+			self.error(file, range, "'##' must not appear at end of macro expansion.");
+			return;
+		}
 		let body = merge_token_pasting(
 			source_tokens(body, &tokenize(body).tokens)
 				.into_iter()
@@ -465,6 +520,11 @@ impl Preprocessor<'_, '_> {
 			return;
 		};
 
+		if self.include_stack.contains(&name) {
+			self.error(file, range, format!("Cyclic include found: {path}"));
+			return;
+		}
+
 		if !self.included.insert(name.clone()) {
 			return;
 		}
@@ -476,6 +536,7 @@ impl Preprocessor<'_, '_> {
 
 		let first_new_file = self.output.files.len();
 		let first_new_error = self.output.errors.len();
+		self.include_stack.push(name.clone());
 		self.output.files.push(SourceFile {
 			name: Cow::Owned(name),
 			text: Cow::Borrowed(""),
@@ -484,6 +545,7 @@ impl Preprocessor<'_, '_> {
 		self.include_depth += 1;
 		self.file(first_new_file, &text, &source_tokens(&text, &tokenize(&text).tokens));
 		self.include_depth -= 1;
+		self.include_stack.pop();
 		self.output.files[first_new_file].text = Cow::Owned(text);
 
 		let new_errors = self.output.errors.split_off(first_new_error);
@@ -506,8 +568,14 @@ impl Preprocessor<'_, '_> {
 	/// Evaluates the condition of an `#if`, `#ifdef` or `#ifndef`.
 	fn condition_value(&mut self, file: usize, range: &Range<usize>, directive: &str, argument: &str) -> bool {
 		match directive {
-			"ifdef" => self.macros.contains_key(argument),
-			"ifndef" => !self.macros.contains_key(argument),
+			"ifdef" | "ifndef" => {
+				if !is_valid_identifier(argument) {
+					self.error(file, range.clone(), format!("Invalid '{directive}' directive."));
+					return false;
+				}
+				let is_defined = self.macros.contains_key(argument);
+				if directive == "ifdef" { is_defined } else { !is_defined }
+			}
 			_ => {
 				if argument.is_empty() {
 					self.error(file, range.clone(), "Missing condition.");

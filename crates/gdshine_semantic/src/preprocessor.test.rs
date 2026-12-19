@@ -127,3 +127,71 @@ fn stops_expanding_macros_that_grow_without_end() {
 	let messages: Vec<&str> = preprocessed.errors.iter().map(|error| error.message.as_str()).collect();
 	assert_eq!(messages, ["Macro expansion limit exceeded."]);
 }
+
+#[test]
+fn validates_directive_arguments_and_pasting() {
+	let cases = [
+		("#if 0\n#else\n#elif 1\n#endif\n", "Unmatched 'elif' directive."),
+		("#if 0\n#else extra\n#endif\n", "Invalid 'else' directive."),
+		("#if 0\n#endif extra\n", "Invalid 'endif' directive."),
+		("#ifdef\n#endif\n", "Invalid 'ifdef' directive."),
+		("#ifdef A B\n#endif\n", "Invalid 'ifdef' directive."),
+		("#undef\n", "Invalid 'undef' directive."),
+		("#define A 1\n#undef A B\n", "Invalid 'undef' directive."),
+		("#pragma bogus\n", "Invalid 'pragma' directive."),
+		("#define F(123) 1\n", "Invalid argument name."),
+		("#define F(a b) (a)\n", "Expected a comma in the macro argument list."),
+		(
+			"#define BAD ##foo\n",
+			"'##' must not appear at beginning of macro expansion.",
+		),
+		("#define BAD foo##\n", "'##' must not appear at end of macro expansion."),
+	];
+	for (source, expected) in cases {
+		let messages: Vec<String> = preprocess("main", source, &NoIncludes)
+			.errors
+			.into_iter()
+			.map(|error| error.message)
+			.collect();
+		assert!(
+			messages.iter().any(|message| message == expected),
+			"expected {expected:?} for {source:?}, got {messages:?}"
+		);
+	}
+
+	assert_eq!(
+		preprocess("main", "#pragma disable_preprocessor\n", &NoIncludes).errors,
+		[]
+	);
+}
+
+#[test]
+fn detects_cyclic_includes_while_allowing_diamond_includes() {
+	let cyclic = FakeFiles(HashMap::from([
+		("a.gdshaderinc", "#include \"b.gdshaderinc\"\n"),
+		("b.gdshaderinc", "#include \"a.gdshaderinc\"\n"),
+	]));
+	let cyclic_errors: Vec<String> = preprocess("main", "#include \"a.gdshaderinc\"\n", &cyclic)
+		.errors
+		.into_iter()
+		.map(|error| error.message)
+		.collect();
+	assert!(
+		cyclic_errors
+			.iter()
+			.any(|message| message.contains("Cyclic include found")),
+		"got {cyclic_errors:?}"
+	);
+
+	let diamond = FakeFiles(HashMap::from([
+		("common.gdshaderinc", "float shared() { return 1.0; }\n"),
+		("left.gdshaderinc", "#include \"common.gdshaderinc\"\n"),
+		("right.gdshaderinc", "#include \"common.gdshaderinc\"\n"),
+	]));
+	let diamond_out = preprocess(
+		"main",
+		"#include \"left.gdshaderinc\"\n#include \"right.gdshaderinc\"\n",
+		&diamond,
+	);
+	assert_eq!(diamond_out.errors, []);
+}

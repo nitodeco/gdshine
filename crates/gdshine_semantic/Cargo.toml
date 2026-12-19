@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+gdshine_syntax.workspace = true
+rowan.workspace = true
+
 [dev-dependencies]
 insta.workspace = true
 

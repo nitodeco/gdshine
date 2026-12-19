@@ -42,6 +42,17 @@ impl Tree {
 		&self.text
 	}
 
+	/// How many nodes and tokens the tree has.
+	#[must_use]
+	pub fn len(&self) -> usize {
+		self.elements.len()
+	}
+
+	#[must_use]
+	pub fn is_empty(&self) -> bool {
+		self.elements.is_empty()
+	}
+
 	/// Every node and token in the order they appear, with the nodes entered and left around their contents.
 	#[must_use]
 	pub fn walk(&self) -> Walk<'_> {
@@ -160,6 +171,12 @@ impl<'t> SyntaxNode<'t> {
 	#[must_use]
 	pub fn tree(self) -> &'t Tree {
 		self.tree
+	}
+
+	/// The position of the node among the nodes and tokens of its tree, which identifies it.
+	#[must_use]
+	pub fn index(self) -> usize {
+		self.index as usize
 	}
 
 	#[must_use]

@@ -8,7 +8,6 @@ mod trivia;
 
 pub use fix::{Fix, apply_fixes};
 pub use gdshine_semantic::preprocessor::{IncludeResolver, NoIncludes};
-use std::collections::HashSet;
 
 use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use trivia::Trivia;
@@ -188,9 +187,12 @@ pub fn check(root: &SyntaxNode, source: &Source<'_>) -> Vec<Diagnostic> {
 	let trivia = Trivia::scan(root);
 	let semantic::Analysis {
 		diagnostics: semantic_diagnostics,
-		maybe_included_words,
+		maybe_included_texts,
 	} = semantic::analyze(root, source.name, source.text, source.resolver, source.is_include);
-	let mut diagnostics = lint_rules(root, &trivia, maybe_included_words.as_ref());
+	let maybe_included_texts: Option<Vec<&str>> = maybe_included_texts
+		.as_ref()
+		.map(|texts| texts.iter().map(AsRef::as_ref).collect());
+	let mut diagnostics = lint_rules(root, &trivia, maybe_included_texts.as_deref());
 	diagnostics.extend(semantic_diagnostics);
 	finish(root, &trivia, &mut diagnostics);
 	diagnostics
@@ -201,9 +203,9 @@ fn finish(root: &SyntaxNode, trivia: &Trivia, diagnostics: &mut Vec<Diagnostic>)
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
 }
 
-/// Runs the lint rules. `maybe_included_words` holds the words of the files the shader includes, when they could all
+/// Runs the lint rules. `maybe_included_texts` holds the text of the files the shader includes, when they could all
 /// be read.
-fn lint_rules(root: &SyntaxNode, trivia: &Trivia, maybe_included_words: Option<&HashSet<String>>) -> Vec<Diagnostic> {
+fn lint_rules(root: &SyntaxNode, trivia: &Trivia, maybe_included_texts: Option<&[&str]>) -> Vec<Diagnostic> {
 	let mut diagnostics = Vec::new();
 	let mut unused_variables = rules::unused_variable::UnusedVariables::default();
 	let mut unused_globals = rules::unused_global::UnusedGlobals::default();
@@ -231,8 +233,8 @@ fn lint_rules(root: &SyntaxNode, trivia: &Trivia, maybe_included_words: Option<&
 	rules::declaration_order::check(root, &mut diagnostics);
 	rules::naming_convention::check_macros(&trivia.macro_names, &mut diagnostics);
 
-	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
-	unused_globals.finish(trivia, maybe_included_words, &mut diagnostics);
+	unused_variables.finish(trivia, &mut diagnostics);
+	unused_globals.finish(trivia, maybe_included_texts, &mut diagnostics);
 	diagnostics
 }
 

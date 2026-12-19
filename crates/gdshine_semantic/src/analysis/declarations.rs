@@ -58,8 +58,8 @@ fn is_integer_varying(data_type: DataType) -> bool {
 	matches!(data_type.scalar(), Some(DataType::Int | DataType::Uint))
 }
 
-impl Analyzer {
-	pub(super) fn modes(&mut self, declaration: &SyntaxNode, is_stencil: bool) {
+impl<'t> Analyzer<'t> {
+	pub(super) fn modes(&mut self, declaration: &SyntaxNode<'t>, is_stencil: bool) {
 		let Some(shader_type) = self.maybe_shader_type else {
 			return;
 		};
@@ -97,7 +97,7 @@ impl Analyzer {
 		}
 	}
 
-	fn mode(&mut self, token: &SyntaxToken, kind_name: &str, modes: &'static [Mode], is_stencil: bool) {
+	fn mode(&mut self, token: &SyntaxToken<'t>, kind_name: &str, modes: &'static [Mode], is_stencil: bool) {
 		let text = token.text();
 		let Some(mode) = find_mode(modes, text) else {
 			self.report(
@@ -133,7 +133,7 @@ impl Analyzer {
 		}
 	}
 
-	pub(super) fn uniform(&mut self, declaration: &SyntaxNode) {
+	pub(super) fn uniform(&mut self, declaration: &SyntaxNode<'t>) {
 		let Some(name) = first_token(declaration, SyntaxKind::Ident) else {
 			return;
 		};
@@ -162,7 +162,7 @@ impl Analyzer {
 
 		if self.check_global_name(&name) {
 			self.globals.insert(
-				name.text().to_owned(),
+				name.text(),
 				Global {
 					kind: GlobalKind::Uniform,
 					ty,
@@ -172,7 +172,7 @@ impl Analyzer {
 		}
 	}
 
-	fn uniform_default(&mut self, declaration: &SyntaxNode, ty: &Ty) {
+	fn uniform_default(&mut self, declaration: &SyntaxNode<'t>, ty: &Ty) {
 		if ty.maybe_array.is_some() && has_token(declaration, SyntaxKind::Eq) {
 			self.report(
 				Check::InvalidDeclaration,
@@ -201,7 +201,7 @@ impl Analyzer {
 		}
 	}
 
-	fn count_uniform(&mut self, data_type: DataType, maybe_array: Option<ArraySize>, declaration: &SyntaxNode) {
+	fn count_uniform(&mut self, data_type: DataType, maybe_array: Option<ArraySize>, declaration: &SyntaxNode<'t>) {
 		let size = match maybe_array {
 			Some(ArraySize::Known(length)) => {
 				let length = u64::from(length);
@@ -233,7 +233,7 @@ impl Analyzer {
 		}
 	}
 
-	fn hints(&mut self, hints: &SyntaxNode, ty: &Ty) {
+	fn hints(&mut self, hints: &SyntaxNode<'t>, ty: &Ty) {
 		let mut seen_hints: Vec<String> = Vec::new();
 		let maybe_data_type = match ty.base {
 			Base::Data(data_type) => Some(data_type),
@@ -293,7 +293,7 @@ impl Analyzer {
 		}
 	}
 
-	fn instance_index(&mut self, hint: &SyntaxNode) {
+	fn instance_index(&mut self, hint: &SyntaxNode<'t>) {
 		let Some(argument) = child(hint, SyntaxKind::ArgList).and_then(|arguments| arguments.children().next()) else {
 			return;
 		};
@@ -309,7 +309,7 @@ impl Analyzer {
 		}
 	}
 
-	pub(super) fn varying(&mut self, declaration: &SyntaxNode) {
+	pub(super) fn varying(&mut self, declaration: &SyntaxNode<'t>) {
 		let Some(name) = first_token(declaration, SyntaxKind::Ident) else {
 			return;
 		};
@@ -337,7 +337,7 @@ impl Analyzer {
 
 		if self.check_global_name(&name) {
 			self.globals.insert(
-				name.text().to_owned(),
+				name.text(),
 				Global {
 					kind: GlobalKind::Varying,
 					ty,
@@ -347,7 +347,7 @@ impl Analyzer {
 		}
 	}
 
-	pub(super) fn struct_definition(&mut self, definition: &SyntaxNode) {
+	pub(super) fn struct_definition(&mut self, definition: &SyntaxNode<'t>) {
 		let Some(name) = first_token(definition, SyntaxKind::Ident) else {
 			return;
 		};
@@ -373,28 +373,28 @@ impl Analyzer {
 					}
 					None => element_ty.clone(),
 				};
-				fields.push((field_name.text().to_owned(), ty));
+				fields.push((field_name.text(), ty));
 			}
 		}
 
 		if self.check_global_name(&name) {
-			self.structs.insert(name.text().to_owned(), fields);
+			self.structs.insert(name.text(), Rc::new(fields));
 		}
 	}
 
-	pub(super) fn function(&mut self, definition: &SyntaxNode) {
+	pub(super) fn function(&mut self, definition: &SyntaxNode<'t>) {
 		let Some(name) = first_token(definition, SyntaxKind::Ident) else {
 			return;
 		};
 		let return_ty = child(definition, SyntaxKind::TypeRef)
 			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
 
-		let parameter_nodes: Vec<SyntaxNode> = child(definition, SyntaxKind::ParamList).map_or_default(|list| {
+		let parameter_nodes: Vec<SyntaxNode<'t>> = child(definition, SyntaxKind::ParamList).map_or_default(|list| {
 			list.children()
 				.filter(|candidate| candidate.kind() == SyntaxKind::Param)
 				.collect()
 		});
-		let parameters: Vec<(Parameter, Option<SyntaxToken>, bool)> = parameter_nodes
+		let parameters: Vec<(Parameter, Option<SyntaxToken<'t>>, bool)> = parameter_nodes
 			.iter()
 			.map(|parameter| self.parameter(parameter))
 			.collect();
@@ -407,7 +407,7 @@ impl Analyzer {
 		let maybe_stage = self.stage_of(&name, &function);
 
 		self.maybe_function = Some(FunctionContext {
-			name: name.text().to_owned(),
+			name: name.text(),
 			function: function.clone(),
 			maybe_stage,
 		});
@@ -448,10 +448,10 @@ impl Analyzer {
 		self.pop_scope();
 		self.maybe_function = None;
 		self.update_visible_stages();
-		Rc::make_mut(self.functions.entry(name.text().to_owned()).or_default()).push(function);
+		Rc::make_mut(self.functions.entry(name.text()).or_default()).push(function);
 	}
 
-	fn parameter<'t>(&mut self, parameter: &SyntaxNode<'t>) -> (Parameter, Option<SyntaxToken<'t>>, bool) {
+	fn parameter(&mut self, parameter: &SyntaxNode<'t>) -> (Parameter, Option<SyntaxToken<'t>>, bool) {
 		let element_ty = child(parameter, SyntaxKind::TypeRef)
 			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
 		let ty = match child(parameter, SyntaxKind::ArraySize) {
@@ -477,7 +477,7 @@ impl Analyzer {
 	}
 
 	/// Reports a function whose name is taken by a global, or which repeats an overload's parameter types.
-	fn check_function_name(&mut self, name: &SyntaxToken, function: &Function) {
+	fn check_function_name(&mut self, name: &SyntaxToken<'t>, function: &Function) {
 		let text = name.text();
 		let is_same_overload = self.functions.get(text).is_some_and(|overloads| {
 			overloads.iter().any(|overload| {
@@ -500,7 +500,7 @@ impl Analyzer {
 	}
 
 	/// The stage a function implements, reporting a stage function with arguments or a return type.
-	fn stage_of(&mut self, name: &SyntaxToken, function: &Function) -> Option<&'static crate::builtins::StageInfo> {
+	fn stage_of(&mut self, name: &SyntaxToken<'t>, function: &Function) -> Option<&'static crate::builtins::StageInfo> {
 		let stage = self
 			.maybe_shader_type?
 			.main_stages()

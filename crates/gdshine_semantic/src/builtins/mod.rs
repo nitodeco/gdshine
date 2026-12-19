@@ -6,8 +6,9 @@ pub use generated::{
 	BUILTIN_FUNCTIONS, FRAGMENT_ONLY_FUNCTIONS, GODOT_VERSION, HINTS, OUT_ARGUMENTS, RESERVED_WORDS, SHADER_TYPES,
 };
 
-use std::collections::HashMap;
 use std::sync::LazyLock;
+
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::types::DataType;
 
@@ -129,7 +130,7 @@ static OVERLOADS_BY_NAME: LazyLock<HashMap<&'static str, Vec<&'static BuiltinFun
 	BUILTIN_FUNCTIONS
 		.iter()
 		.filter(|function| function.tag == FunctionTag::Global)
-		.fold(HashMap::new(), |mut overloads_by_name, function| {
+		.fold(HashMap::default(), |mut overloads_by_name, function| {
 			overloads_by_name
 				.entry(function.name)
 				.or_insert_with(Vec::new)
@@ -145,6 +146,39 @@ pub fn builtin_function_overloads(name: &str) -> impl Iterator<Item = &'static B
 		.map_or(&[][..], Vec::as_slice)
 		.iter()
 		.copied()
+}
+
+/// A built-in variable with the stage that provides it.
+pub type StageVariable = (&'static StageInfo, &'static BuiltinVariable);
+
+/// The built-in variables of every stage of every shader type, by name.
+static VARIABLES_BY_NAME: LazyLock<HashMap<&'static str, Vec<StageVariable>>> = LazyLock::new(|| {
+	let stages = SHADER_TYPES.iter().flat_map(|shader_type| shader_type.stages.iter());
+	stages.fold(HashMap::default(), |mut variables_by_name, stage| {
+		for variable in stage.variables {
+			variables_by_name
+				.entry(variable.name)
+				.or_insert_with(Vec::new)
+				.push((stage, variable));
+		}
+		variables_by_name
+	})
+});
+
+/// The built-in variables called `name`, in every stage that has one.
+#[must_use]
+pub fn builtin_variables(name: &str) -> &'static [StageVariable] {
+	VARIABLES_BY_NAME.get(name).map_or(&[], Vec::as_slice)
+}
+
+/// Whether any stage of any shader type has a function called `name`, such as `texture_sdf`.
+#[must_use]
+pub fn is_stage_function(name: &str) -> bool {
+	SHADER_TYPES
+		.iter()
+		.flat_map(|shader_type| shader_type.stages.iter())
+		.flat_map(|stage| stage.functions.iter())
+		.any(|function| function.name == name)
 }
 
 #[must_use]

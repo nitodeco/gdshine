@@ -9,7 +9,7 @@ use crate::types::DataType;
 /// The Godot release these tables come from.
 pub const GODOT_VERSION: &str = "4.8-stable";
 
-pub const SHADER_TYPES: &[ShaderTypeInfo] = &[
+pub static SHADER_TYPES: &[ShaderTypeInfo] = &[
 	ShaderTypeInfo {
 		name: "spatial",
 		stages: &[
@@ -2053,7 +2053,7 @@ pub const SHADER_TYPES: &[ShaderTypeInfo] = &[
 	},
 ];
 
-pub const BUILTIN_FUNCTIONS: &[BuiltinFunction] = &[
+pub static BUILTIN_FUNCTIONS: &[BuiltinFunction] = &[
 	BuiltinFunction {
 		name: "bvec2",
 		return_type: DataType::Bvec2,

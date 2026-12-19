@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::borrow::Cow;
 
 use gdshine_semantic::builtins::ShaderTypeInfo;
 use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
@@ -17,30 +17,28 @@ pub(crate) fn check(root: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
 		.find(|item| item.kind() == SyntaxKind::ShaderTypeDecl)
 		.and_then(|declaration| first_ident(&declaration))
 		.and_then(|name| ShaderTypeInfo::find(name.text()));
-	let stage_names: Vec<&str> =
-		maybe_shader_type.map_or_default(|shader_type| shader_type.main_stages().map(|stage| stage.name).collect());
-
-	let names_used_by_uniforms: HashSet<String> = root
+	let names_used_by_uniforms: Vec<&str> = root
 		.children()
 		.filter(|item| matches!(item.kind(), SyntaxKind::UniformDecl | SyntaxKind::VaryingDecl))
 		.flat_map(SyntaxNode::descendants)
 		.filter(|node| node.kind() == SyntaxKind::NameRef)
-		.map(|name| name.text().to_string())
+		.map(SyntaxNode::text)
 		.collect();
 
-	let mut maybe_latest: Option<(usize, String)> = None;
-	let mut reported_pairs: HashSet<(usize, usize)> = HashSet::new();
+	let mut maybe_latest: Option<(usize, Cow<'static, str>)> = None;
+	let mut reported_pairs: Vec<(usize, usize)> = Vec::new();
 	for item in root.children() {
-		let Some((rank, description)) = rank(&item, &stage_names, &names_used_by_uniforms) else {
+		let Some((rank, description)) = rank(&item, maybe_shader_type, &names_used_by_uniforms) else {
 			continue;
 		};
 
 		if let Some((latest_rank, latest_description)) = &maybe_latest
 			&& rank < *latest_rank
 		{
-			if !reported_pairs.insert((rank, *latest_rank)) {
+			if reported_pairs.contains(&(rank, *latest_rank)) {
 				continue;
 			}
+			reported_pairs.push((rank, *latest_rank));
 			diagnostics.push(Diagnostic::new(
 				Rule::DeclarationOrder,
 				format!("{description} should come before {latest_description}"),
@@ -63,29 +61,35 @@ const VARYING_RANK: usize = 4;
 const FUNCTION_RANK: usize = 5;
 const FIRST_STAGE_RANK: usize = 6;
 
-fn rank(item: &SyntaxNode, stage_names: &[&str], names_used_by_uniforms: &HashSet<String>) -> Option<(usize, String)> {
+fn rank(
+	item: &SyntaxNode,
+	maybe_shader_type: Option<&ShaderTypeInfo>,
+	names_used_by_uniforms: &[&str],
+) -> Option<(usize, Cow<'static, str>)> {
 	let ranked = match item.kind() {
-		SyntaxKind::ShaderTypeDecl => (SHADER_TYPE_RANK, "`shader_type`".to_owned()),
-		SyntaxKind::RenderModeDecl | SyntaxKind::StencilModeDecl => (MODE_RANK, "render modes".to_owned()),
-		SyntaxKind::UniformDecl | SyntaxKind::GroupUniformsDecl => (UNIFORM_RANK, "uniforms".to_owned()),
+		SyntaxKind::ShaderTypeDecl => (SHADER_TYPE_RANK, Cow::Borrowed("`shader_type`")),
+		SyntaxKind::RenderModeDecl | SyntaxKind::StencilModeDecl => (MODE_RANK, Cow::Borrowed("render modes")),
+		SyntaxKind::UniformDecl | SyntaxKind::GroupUniformsDecl => (UNIFORM_RANK, Cow::Borrowed("uniforms")),
 		SyntaxKind::VarDecl => {
 			let is_used_by_uniforms = item
 				.children()
 				.filter(|child| child.kind() == SyntaxKind::Declarator)
 				.filter_map(|declarator| first_ident(&declarator))
-				.any(|name| names_used_by_uniforms.contains(name.text()));
+				.any(|name| names_used_by_uniforms.contains(&name.text()));
 			if is_used_by_uniforms {
-				(UNIFORM_RANK, "constants that uniforms use".to_owned())
+				(UNIFORM_RANK, Cow::Borrowed("constants that uniforms use"))
 			} else {
-				(CONSTANT_RANK, "constants".to_owned())
+				(CONSTANT_RANK, Cow::Borrowed("constants"))
 			}
 		}
-		SyntaxKind::VaryingDecl => (VARYING_RANK, "varyings".to_owned()),
+		SyntaxKind::VaryingDecl => (VARYING_RANK, Cow::Borrowed("varyings")),
 		SyntaxKind::FnDef => {
 			let name = first_ident(item)?;
-			match stage_names.iter().position(|stage| *stage == name.text()) {
-				Some(index) => (FIRST_STAGE_RANK + index, format!("`{}()`", name.text())),
-				None => (FUNCTION_RANK, "functions".to_owned()),
+			let maybe_stage_index = maybe_shader_type
+				.and_then(|shader_type| shader_type.main_stages().position(|stage| stage.name == name.text()));
+			match maybe_stage_index {
+				Some(index) => (FIRST_STAGE_RANK + index, Cow::Owned(format!("`{}()`", name.text()))),
+				None => (FUNCTION_RANK, Cow::Borrowed("functions")),
 			}
 		}
 		_ => return None,

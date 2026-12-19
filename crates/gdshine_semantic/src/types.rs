@@ -1,5 +1,9 @@
 //! The data types of Godot's shading language.
 
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashMap;
+
 /// A built-in data type. Structs and arrays are described by [`crate::analysis`] on top of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataType {
@@ -72,6 +76,13 @@ const NAME_BY_TYPE: &[(DataType, &str)] = &[
 	(DataType::SamplerExternal, "samplerExternalOES"),
 ];
 
+static TYPE_BY_NAME: LazyLock<FxHashMap<&'static str, DataType>> = LazyLock::new(|| {
+	NAME_BY_TYPE
+		.iter()
+		.map(|(data_type, name)| (*name, *data_type))
+		.collect()
+});
+
 /// The vector types by scalar type, from one component (the scalar itself) to four.
 const VECTORS_BY_SCALAR: &[(DataType, [DataType; 4])] = &[
 	(
@@ -96,10 +107,7 @@ impl DataType {
 	/// The type a name in source refers to, such as `vec3`.
 	#[must_use]
 	pub fn from_name(name: &str) -> Option<DataType> {
-		NAME_BY_TYPE
-			.iter()
-			.find(|(_, type_name)| *type_name == name)
-			.map(|(data_type, _)| *data_type)
+		TYPE_BY_NAME.get(name).copied()
 	}
 
 	#[must_use]
@@ -137,23 +145,31 @@ impl DataType {
 	/// The scalar type of a scalar, vector or matrix: `float` for `vec3` and `mat4`.
 	#[must_use]
 	pub fn scalar(self) -> Option<DataType> {
-		if self.is_matrix() {
-			return Some(DataType::Float);
+		match self {
+			DataType::Bool | DataType::Bvec2 | DataType::Bvec3 | DataType::Bvec4 => Some(DataType::Bool),
+			DataType::Int | DataType::Ivec2 | DataType::Ivec3 | DataType::Ivec4 => Some(DataType::Int),
+			DataType::Uint | DataType::Uvec2 | DataType::Uvec3 | DataType::Uvec4 => Some(DataType::Uint),
+			DataType::Float
+			| DataType::Vec2
+			| DataType::Vec3
+			| DataType::Vec4
+			| DataType::Mat2
+			| DataType::Mat3
+			| DataType::Mat4 => Some(DataType::Float),
+			_ => None,
 		}
-
-		VECTORS_BY_SCALAR
-			.iter()
-			.find(|(_, vectors)| vectors.contains(&self))
-			.map(|(scalar, _)| *scalar)
 	}
 
 	/// How many components a scalar or vector has, or 0 for other types.
 	#[must_use]
 	pub fn component_count(self) -> usize {
-		VECTORS_BY_SCALAR
-			.iter()
-			.find_map(|(_, vectors)| vectors.iter().position(|vector| *vector == self))
-			.map_or(0, |index| index + 1)
+		match self {
+			DataType::Bool | DataType::Int | DataType::Uint | DataType::Float => 1,
+			DataType::Bvec2 | DataType::Ivec2 | DataType::Uvec2 | DataType::Vec2 => 2,
+			DataType::Bvec3 | DataType::Ivec3 | DataType::Uvec3 | DataType::Vec3 => 3,
+			DataType::Bvec4 | DataType::Ivec4 | DataType::Uvec4 | DataType::Vec4 => 4,
+			_ => 0,
+		}
 	}
 
 	/// The scalar or vector type with `count` components of `scalar`.

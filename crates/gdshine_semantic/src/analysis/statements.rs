@@ -9,15 +9,15 @@ use crate::types::DataType;
 /// Shader types whose shaders may use `discard`.
 const DISCARD_SHADER_TYPES: &[&str] = &["canvas_item", "spatial"];
 
-impl Analyzer {
+impl<'t> Analyzer<'t> {
 	/// The statements of a block, in the current scope.
-	pub(super) fn block_statements(&mut self, block: &SyntaxNode) {
+	pub(super) fn block_statements(&mut self, block: &SyntaxNode<'t>) {
 		for statement in block.children() {
 			self.statement(&statement);
 		}
 	}
 
-	fn statement(&mut self, statement: &SyntaxNode) {
+	fn statement(&mut self, statement: &SyntaxNode<'t>) {
 		match statement.kind() {
 			SyntaxKind::Block => {
 				self.push_scope();
@@ -51,13 +51,13 @@ impl Analyzer {
 	}
 
 	/// A statement controlled by `if`, `else` or a loop, in its own scope.
-	fn body(&mut self, body: &SyntaxNode) {
+	fn body(&mut self, body: &SyntaxNode<'t>) {
 		self.push_scope();
 		self.statement(body);
 		self.pop_scope();
 	}
 
-	fn condition(&mut self, condition: &SyntaxNode) {
+	fn condition(&mut self, condition: &SyntaxNode<'t>) {
 		let value = self.expression(condition);
 		if !value.ty.is_unknown() && !value.ty.is(DataType::Bool) {
 			self.report(
@@ -68,7 +68,7 @@ impl Analyzer {
 		}
 	}
 
-	fn if_statement(&mut self, statement: &SyntaxNode) {
+	fn if_statement(&mut self, statement: &SyntaxNode<'t>) {
 		for part in statement.children() {
 			match part.kind() {
 				kind if is_expression(kind) => self.condition(&part),
@@ -82,7 +82,7 @@ impl Analyzer {
 		}
 	}
 
-	fn for_statement(&mut self, statement: &SyntaxNode) {
+	fn for_statement(&mut self, statement: &SyntaxNode<'t>) {
 		#[derive(PartialEq)]
 		enum Part {
 			Initializer,
@@ -121,7 +121,7 @@ impl Analyzer {
 		self.pop_scope();
 	}
 
-	fn while_statement(&mut self, statement: &SyntaxNode) {
+	fn while_statement(&mut self, statement: &SyntaxNode<'t>) {
 		for part in statement.children() {
 			if is_expression(part.kind()) {
 				self.condition(&part);
@@ -133,7 +133,7 @@ impl Analyzer {
 		}
 	}
 
-	fn switch_statement(&mut self, statement: &SyntaxNode) {
+	fn switch_statement(&mut self, statement: &SyntaxNode<'t>) {
 		let mut case_values: Vec<i64> = Vec::new();
 		self.push_scope();
 		self.switch_depth += 1;
@@ -168,7 +168,7 @@ impl Analyzer {
 		self.pop_scope();
 	}
 
-	fn case_value(&mut self, case_value: &SyntaxNode, case_values: &mut Vec<i64>) {
+	fn case_value(&mut self, case_value: &SyntaxNode<'t>, case_values: &mut Vec<i64>) {
 		let value = self.expression(case_value);
 		let is_integer = value.ty.is(DataType::Int) || value.ty.is(DataType::Uint);
 		if !value.ty.is_unknown() && !is_integer {
@@ -198,7 +198,7 @@ impl Analyzer {
 		}
 	}
 
-	fn return_statement(&mut self, statement: &SyntaxNode) {
+	fn return_statement(&mut self, statement: &SyntaxNode<'t>) {
 		let maybe_value = statement
 			.children()
 			.find(|part| is_expression(part.kind()))
@@ -232,7 +232,7 @@ impl Analyzer {
 		}
 	}
 
-	fn discard_statement(&mut self, statement: &SyntaxNode) {
+	fn discard_statement(&mut self, statement: &SyntaxNode<'t>) {
 		let Some(shader_type) = self.maybe_shader_type else {
 			return;
 		};
@@ -265,7 +265,7 @@ impl Analyzer {
 	}
 
 	/// A local variable declaration, or a global constant when `is_global`.
-	pub(super) fn variable_declaration(&mut self, declaration: &SyntaxNode, is_global: bool) {
+	pub(super) fn variable_declaration(&mut self, declaration: &SyntaxNode<'t>, is_global: bool) {
 		let is_constant = has_token(declaration, SyntaxKind::ConstKw);
 		let base_ty = child(declaration, SyntaxKind::TypeRef)
 			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
@@ -322,7 +322,7 @@ impl Analyzer {
 			if is_global {
 				if self.check_global_name(&name) {
 					self.globals.insert(
-						name.text().to_owned(),
+						name.text(),
 						Global {
 							kind: GlobalKind::Constant,
 							ty,
@@ -349,8 +349,8 @@ impl Analyzer {
 	}
 
 	/// Checks an array initializer `{a, b}` against the declared type, returning the type with its length filled in.
-	fn initializer_list(&mut self, list: &SyntaxNode, ty: Ty) -> Ty {
-		let elements: Vec<SyntaxNode> = list.children().collect();
+	fn initializer_list(&mut self, list: &SyntaxNode<'t>, ty: Ty) -> Ty {
+		let elements: Vec<SyntaxNode<'t>> = list.children().collect();
 		let Some(array_size) = ty.maybe_array else {
 			return ty;
 		};
@@ -386,7 +386,7 @@ impl Analyzer {
 		}
 	}
 
-	pub(super) fn global_constant(&mut self, declaration: &SyntaxNode) {
+	pub(super) fn global_constant(&mut self, declaration: &SyntaxNode<'t>) {
 		self.variable_declaration(declaration, true);
 	}
 }

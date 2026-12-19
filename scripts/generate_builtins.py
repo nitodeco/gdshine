@@ -163,7 +163,7 @@ def render(godot_version, shader_types, builtin_functions, out_arguments, fragme
         "/// The Godot release these tables come from.",
         f"pub const GODOT_VERSION: &str = {rust_string(godot_version)};",
         "",
-        "pub const SHADER_TYPES: &[ShaderTypeInfo] = &[",
+        "pub static SHADER_TYPES: &[ShaderTypeInfo] = &[",
     ]
     for type_name, info in shader_types.items():
         lines.append("\tShaderTypeInfo {")
@@ -201,7 +201,7 @@ def render(godot_version, shader_types, builtin_functions, out_arguments, fragme
     lines.append("];")
     lines.append("")
 
-    lines.append("pub const BUILTIN_FUNCTIONS: &[BuiltinFunction] = &[")
+    lines.append("pub static BUILTIN_FUNCTIONS: &[BuiltinFunction] = &[")
     for name, return_type, arguments, tag, is_high_end in builtin_functions:
         argument_list = ", ".join(rust_type(argument) for argument in arguments)
         tag_name = "Array" if tag == "ARRAY" else "Global"

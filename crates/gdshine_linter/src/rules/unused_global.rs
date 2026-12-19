@@ -1,8 +1,7 @@
-use std::collections::HashSet;
-
 use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use rustc_hash::FxHashSet;
 
-use crate::trivia::Trivia;
+use crate::trivia::{Trivia, contains_word};
 use crate::{Diagnostic, Rule};
 
 /// Functions Godot calls itself, which are used without being referenced.
@@ -52,20 +51,20 @@ impl<'t> UnusedGlobals<'t> {
 	pub(crate) fn finish(
 		&self,
 		trivia: &Trivia,
-		maybe_included_words: Option<&HashSet<String>>,
+		maybe_included_texts: Option<&[&str]>,
 		diagnostics: &mut Vec<Diagnostic>,
 	) {
-		let is_checkable = !trivia.has_include || maybe_included_words.is_some();
-		if !self.has_shader_type || !is_checkable {
+		let is_checkable = !trivia.has_include || maybe_included_texts.is_some();
+		if !self.has_shader_type || !is_checkable || self.declarations.is_empty() {
 			return;
 		}
 
-		let used_names: HashSet<&str> = self.used_names.iter().map(|name| name.text()).collect();
+		let used_names: FxHashSet<&str> = self.used_names.iter().map(|name| name.text()).collect();
 		for (rule, name) in &self.declarations {
 			let name_text = name.text();
 			let is_used = used_names.contains(name_text)
-				|| trivia.directive_words.contains(name_text)
-				|| maybe_included_words.is_some_and(|words| words.contains(name_text))
+				|| trivia.has_directive_word(name_text)
+				|| maybe_included_texts.is_some_and(|texts| texts.iter().any(|text| contains_word(text, name_text)))
 				|| (*rule == Rule::UnusedFunction && ENTRY_POINTS.contains(&name_text));
 			if is_used {
 				continue;

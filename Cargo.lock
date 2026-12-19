@@ -262,6 +262,7 @@ dependencies = [
  "gdshine_semantic",
  "gdshine_syntax",
  "insta",
+ "rustc-hash",
 ]
 
 [[package]]

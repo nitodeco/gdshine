@@ -56,7 +56,7 @@ fn check_declarator(declarator: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) 
 }
 
 /// Reports `#define` names that aren't in `CONSTANT_CASE`.
-pub(crate) fn check_macros(macro_names: &[(String, TextRange)], diagnostics: &mut Vec<Diagnostic>) {
+pub(crate) fn check_macros(macro_names: &[(&str, TextRange)], diagnostics: &mut Vec<Diagnostic>) {
 	for (name, range) in macro_names {
 		if !Case::Constant.matches(name) {
 			diagnostics.push(Diagnostic::new(

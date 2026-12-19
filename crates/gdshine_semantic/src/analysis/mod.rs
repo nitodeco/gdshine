@@ -14,8 +14,9 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::builtins::{
-	BuiltinVariable, CONSTANTS_STAGE, GLOBAL_STAGE, SHADER_TYPES, ShaderTypeInfo, StageFunction, StageInfo,
+	self, BuiltinVariable, CONSTANTS_STAGE, GLOBAL_STAGE, SHADER_TYPES, ShaderTypeInfo, StageFunction, StageInfo,
 };
+use crate::types::DataType;
 use ty::{Access, Literal, Ty};
 
 /// What a semantic diagnostic is about.
@@ -117,6 +118,14 @@ struct Local {
 	maybe_literal: Option<Literal>,
 }
 
+/// A local variable or parameter in scope.
+struct LocalEntry<'t> {
+	name: &'t str,
+	local: Local,
+	/// The entry of the variable with the same name that this one hides while it is in scope.
+	maybe_hidden: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Qualifier {
 	In,
@@ -138,21 +147,26 @@ struct Function {
 
 /// The function whose body is being analyzed.
 #[derive(Debug)]
-struct FunctionContext {
-	name: String,
+struct FunctionContext<'t> {
+	name: &'t str,
 	function: Function,
 	/// The stage, when the function is one Godot calls, such as `fragment`.
 	maybe_stage: Option<&'static StageInfo>,
 }
 
-struct Analyzer {
+struct Analyzer<'t> {
 	options: Options,
 	maybe_shader_type: Option<&'static ShaderTypeInfo>,
-	structs: HashMap<String, Vec<(String, Ty)>>,
-	globals: HashMap<String, Global>,
-	functions: HashMap<String, Rc<Vec<Function>>>,
-	scopes: Vec<HashMap<String, Local>>,
-	maybe_function: Option<FunctionContext>,
+	structs: HashMap<&'t str, Rc<Vec<(&'t str, Ty)>>>,
+	globals: HashMap<&'t str, Global>,
+	functions: HashMap<&'t str, Rc<Vec<Function>>>,
+	/// The local variables in scope, innermost last.
+	locals: Vec<LocalEntry<'t>>,
+	/// The entry in `locals` each name refers to.
+	local_by_name: HashMap<&'t str, usize>,
+	/// Where in `locals` each open scope starts, innermost last.
+	scope_starts: Vec<usize>,
+	maybe_function: Option<FunctionContext<'t>>,
 	loop_depth: usize,
 	switch_depth: usize,
 	/// Render and stencil modes set so far: whether it is a stencil mode, the mode, and the text that set it.
@@ -161,15 +175,19 @@ struct Analyzer {
 	maybe_uniform_buffer_exceeded_range: Option<TextRange>,
 	/// The stages whose built-ins the code being analyzed sees.
 	visible_stages: Vec<&'static StageInfo>,
-	/// The type of every expression analyzed so far, for checks that look at operands after the fact.
-	expression_types: HashMap<TextRange, Ty>,
+	/// The type of the float and vector expressions analyzed so far, by the index of their node, for checks that
+	/// look at operands after the fact.
+	expression_types: Vec<Option<DataType>>,
+	/// Buffers for the arguments of calls, kept to be reused.
+	node_buffers: Vec<Vec<SyntaxNode<'t>>>,
+	value_buffers: Vec<Vec<ty::Value>>,
 	diagnostics: Vec<Diagnostic>,
 }
 
 /// The size of a uniform buffer Godot assumes when it warns about exceeding it.
 const MAX_UNIFORM_BUFFER_SIZE: u64 = 65_536;
 
-impl Analyzer {
+impl<'t> Analyzer<'t> {
 	fn new(options: Options) -> Self {
 		Self {
 			options,
@@ -177,14 +195,18 @@ impl Analyzer {
 			structs: HashMap::default(),
 			globals: HashMap::default(),
 			functions: HashMap::default(),
-			scopes: Vec::new(),
+			locals: Vec::new(),
+			local_by_name: HashMap::default(),
+			scope_starts: Vec::new(),
 			maybe_function: None,
 			loop_depth: 0,
 			switch_depth: 0,
 			defined_modes: Vec::new(),
 			uniform_buffer_size: 0,
 			maybe_uniform_buffer_exceeded_range: None,
-			expression_types: HashMap::default(),
+			expression_types: Vec::new(),
+			node_buffers: Vec::new(),
+			value_buffers: Vec::new(),
 			visible_stages: Vec::new(),
 			diagnostics: Vec::new(),
 		}
@@ -203,7 +225,8 @@ impl Analyzer {
 		!self.options.has_hidden_names && !self.options.is_include && self.maybe_shader_type.is_some()
 	}
 
-	fn root(&mut self, root: &SyntaxNode) {
+	fn root(&mut self, root: &SyntaxNode<'t>) {
+		self.expression_types = vec![None; root.tree().len()];
 		let maybe_shader_type_declaration = root.children().find(|child| child.kind() == SyntaxKind::ShaderTypeDecl);
 		match maybe_shader_type_declaration {
 			Some(declaration) => self.shader_type(&declaration),
@@ -238,7 +261,7 @@ impl Analyzer {
 		self.finish_uniform_buffer();
 	}
 
-	fn shader_type(&mut self, declaration: &SyntaxNode) {
+	fn shader_type(&mut self, declaration: &SyntaxNode<'t>) {
 		let Some(name) = first_token(declaration, SyntaxKind::Ident) else {
 			return;
 		};
@@ -263,7 +286,7 @@ impl Analyzer {
 
 	/// The stages whose built-ins the code being analyzed sees.
 	fn compute_visible_stages(&self) -> Vec<&'static StageInfo> {
-		let maybe_function_name = self.maybe_function.as_ref().map(|context| context.name.as_str());
+		let maybe_function_name = self.maybe_function.as_ref().map(|context| context.name);
 		self.visible_shader_types()
 			.into_iter()
 			.flat_map(|shader_type| shader_type.stages.iter())
@@ -281,11 +304,25 @@ impl Analyzer {
 	}
 
 	fn builtin_variable(&self, name: &str) -> Option<&'static BuiltinVariable> {
-		self.visible_stages.iter().find_map(|stage| stage.variable(name))
+		let candidates = builtins::builtin_variables(name);
+		if candidates.is_empty() {
+			return None;
+		}
+
+		self.visible_stages.iter().find_map(|visible_stage| {
+			candidates
+				.iter()
+				.find(|(stage, _)| std::ptr::eq(*stage, *visible_stage))
+				.map(|(_, variable)| *variable)
+		})
 	}
 
 	/// A stage function such as `texture_sdf`. Helper functions may be called from any stage, so they see them all.
 	fn stage_function(&self, name: &str) -> Option<&'static StageFunction> {
+		if !builtins::is_stage_function(name) {
+			return None;
+		}
+
 		let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
 		if let Some(stage) = maybe_stage {
 			return stage.function(name);
@@ -299,28 +336,48 @@ impl Analyzer {
 
 	/// Whether `name` is any built-in variable of the shader type, which globals may not reuse.
 	fn is_any_builtin_variable(&self, name: &str) -> bool {
-		self.maybe_shader_type
-			.is_some_and(|shader_type| shader_type.stages.iter().any(|stage| stage.variable(name).is_some()))
+		let candidates = builtins::builtin_variables(name);
+		!candidates.is_empty()
+			&& self.maybe_shader_type.is_some_and(|shader_type| {
+				candidates.iter().any(|(stage, _)| {
+					shader_type
+						.stages
+						.iter()
+						.any(|shader_stage| std::ptr::eq(*stage, shader_stage))
+				})
+			})
 	}
 
 	fn lookup_local(&self, name: &str) -> Option<&Local> {
-		self.scopes.iter().rev().find_map(|scope| scope.get(name))
+		let index = *self.local_by_name.get(name)?;
+		self.locals.get(index).map(|entry| &entry.local)
 	}
 
 	fn push_scope(&mut self) {
-		self.scopes.push(HashMap::default());
+		self.scope_starts.push(self.locals.len());
 	}
 
 	fn pop_scope(&mut self) {
-		self.scopes.pop();
+		let Some(scope_start) = self.scope_starts.pop() else {
+			return;
+		};
+
+		for entry in self.locals.drain(scope_start..).rev() {
+			match entry.maybe_hidden {
+				Some(hidden) => self.local_by_name.insert(entry.name, hidden),
+				None => self.local_by_name.remove(entry.name),
+			};
+		}
 	}
 
 	/// Declares a local variable or parameter, reporting a clash with the current scope, a global or a built-in.
-	fn declare_local(&mut self, name: &SyntaxToken, local: Local) {
+	fn declare_local(&mut self, name: &SyntaxToken<'t>, local: Local) {
 		let text = name.text();
-		let is_redefinition = self.scopes.last().is_some_and(|scope| scope.contains_key(text))
-			|| self.globals.contains_key(text)
-			|| self.builtin_variable(text).is_some();
+		let maybe_scope_start = self.scope_starts.last().copied();
+		let is_in_current_scope = maybe_scope_start
+			.is_some_and(|scope_start| self.local_by_name.get(text).is_some_and(|index| *index >= scope_start));
+		let is_redefinition =
+			is_in_current_scope || self.globals.contains_key(text) || self.builtin_variable(text).is_some();
 		if is_redefinition {
 			self.report(
 				Check::Redefinition,
@@ -329,13 +386,18 @@ impl Analyzer {
 			);
 		}
 
-		if let Some(scope) = self.scopes.last_mut() {
-			scope.insert(text.to_owned(), local);
+		if maybe_scope_start.is_some() {
+			let maybe_hidden = self.local_by_name.insert(text, self.locals.len());
+			self.locals.push(LocalEntry {
+				name: text,
+				local,
+				maybe_hidden,
+			});
 		}
 	}
 
 	/// Reports a global name that is already taken by another global, struct, function or built-in.
-	fn check_global_name(&mut self, name: &SyntaxToken) -> bool {
+	fn check_global_name(&mut self, name: &SyntaxToken<'t>) -> bool {
 		let text = name.text();
 		let is_taken = self.globals.contains_key(text)
 			|| self.structs.contains_key(text)
@@ -353,12 +415,12 @@ impl Analyzer {
 	}
 
 	/// The type a `TypeRef` names, with any array size written on it.
-	fn type_reference(&mut self, type_reference: &SyntaxNode) -> Ty {
+	fn type_reference(&mut self, type_reference: &SyntaxNode<'t>) -> Ty {
 		let Some(name) = first_token(type_reference, SyntaxKind::Ident) else {
 			return Ty::UNKNOWN;
 		};
 
-		let base = if let Some(data_type) = crate::types::DataType::from_name(name.text()) {
+		let base = if let Some(data_type) = DataType::from_name(name.text()) {
 			Ty::data(data_type)
 		} else if self.structs.contains_key(name.text()) {
 			Ty {
@@ -386,7 +448,7 @@ impl Analyzer {
 	}
 
 	/// The length written in an `ArraySize`, `[]` giving an unknown length to take from the initializer.
-	fn array_size(&mut self, size: &SyntaxNode) -> ty::ArraySize {
+	fn array_size(&mut self, size: &SyntaxNode<'t>) -> ty::ArraySize {
 		let Some(expression) = size.children().next() else {
 			return ty::ArraySize::Unknown;
 		};
@@ -413,7 +475,7 @@ impl Analyzer {
 		}
 	}
 
-	fn report_array_size(&mut self, expression: &SyntaxNode) {
+	fn report_array_size(&mut self, expression: &SyntaxNode<'t>) {
 		self.report(
 			Check::InvalidDeclaration,
 			"Expected a positive integer constant.",
@@ -422,7 +484,7 @@ impl Analyzer {
 	}
 
 	/// The value of a constant named by `expression`, such as `N` in `float a[N]`.
-	fn constant_integer(&self, expression: &SyntaxNode) -> Option<i64> {
+	fn constant_integer(&self, expression: &SyntaxNode<'t>) -> Option<i64> {
 		if expression.kind() != SyntaxKind::NameRef {
 			return None;
 		}

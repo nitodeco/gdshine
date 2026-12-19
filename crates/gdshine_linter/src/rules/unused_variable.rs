@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
-
 use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use rustc_hash::FxHashMap;
 
 use crate::fix::{Fix, has_no_side_effects, remove_statements};
+use crate::trivia::Trivia;
 use crate::{Diagnostic, Rule};
 
 /// The fix that removes a declaration statement of one variable whose initializer has no side effects.
@@ -57,22 +57,24 @@ impl<'t> UnusedVariables<'t> {
 		}
 	}
 
-	pub(crate) fn finish(&self, directive_words: &HashSet<String>, diagnostics: &mut Vec<Diagnostic>) {
-		let mut use_starts_by_name: HashMap<&str, Vec<TextSize>> = HashMap::new();
-		for name_ref in &self.name_refs {
-			use_starts_by_name
-				.entry(name_ref.text())
-				.or_default()
-				.push(name_ref.text_range().start());
-		}
+	pub(crate) fn finish(&self, trivia: &Trivia, diagnostics: &mut Vec<Diagnostic>) {
+		// Going through the declarations from the last to the first, this holds where each name is next used after
+		// the declaration being looked at.
+		let mut next_use_by_name: FxHashMap<&str, TextSize> = FxHashMap::default();
+		let mut later_name_refs = self.name_refs.iter().rev().peekable();
 
-		for (name, scope_end, maybe_fix) in &self.declarations {
+		for (name, scope_end, maybe_fix) in self.declarations.iter().rev() {
 			let declaration_end = name.text_range().end();
-			let is_used = use_starts_by_name
+			while let Some(name_ref) =
+				later_name_refs.next_if(|name_ref| name_ref.text_range().start() > declaration_end)
+			{
+				next_use_by_name.insert(name_ref.text(), name_ref.text_range().start());
+			}
+			let is_used = next_use_by_name
 				.get(name.text())
-				.is_some_and(|starts| starts.iter().any(|start| *start > declaration_end && start < scope_end));
+				.is_some_and(|next_use| next_use < scope_end);
 
-			if !is_used && !directive_words.contains(name.text()) {
+			if !is_used && !trivia.has_directive_word(name.text()) {
 				let diagnostic = Diagnostic::new(
 					Rule::UnusedVariable,
 					format!("`{}` is never used", name.text()),

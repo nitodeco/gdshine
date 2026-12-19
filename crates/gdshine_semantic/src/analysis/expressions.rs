@@ -139,8 +139,8 @@ fn type_list(values: &[Value]) -> Vec<String> {
 	values.iter().map(|value| value.ty.to_string()).collect()
 }
 
-impl Analyzer {
-	pub(super) fn expression(&mut self, node: &SyntaxNode) -> Value {
+impl<'t> Analyzer<'t> {
+	pub(super) fn expression(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let value = match node.kind() {
 			SyntaxKind::Literal => {
 				node.first_token()
@@ -164,25 +164,26 @@ impl Analyzer {
 			_ => Value::UNKNOWN,
 		};
 
-		let is_needed_later = value
+		let maybe_needed_later = value
 			.ty
 			.maybe_data()
-			.is_some_and(|data_type| data_type == DataType::Float || data_type.component_count() >= 2);
-		if is_needed_later {
-			self.expression_types.insert(node.text_range(), value.ty.clone());
+			.filter(|data_type| *data_type == DataType::Float || data_type.component_count() >= 2);
+		if let Some(slot) = self.expression_types.get_mut(node.index()) {
+			*slot = maybe_needed_later;
 		}
 		value
 	}
 
 	/// The type of an analyzed expression, if it is a float or a vector: the only types later checks ask about.
-	fn expression_type(&self, node: &SyntaxNode) -> Ty {
+	fn expression_type(&self, node: &SyntaxNode<'t>) -> Ty {
 		self.expression_types
-			.get(&node.text_range())
-			.cloned()
-			.unwrap_or(Ty::UNKNOWN)
+			.get(node.index())
+			.copied()
+			.flatten()
+			.map_or(Ty::UNKNOWN, Ty::data)
 	}
 
-	fn name(&mut self, node: &SyntaxNode) -> Value {
+	fn name(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let Some(token) = node.first_token() else {
 			return Value::UNKNOWN;
 		};
@@ -248,7 +249,7 @@ impl Analyzer {
 		}
 	}
 
-	fn unary(&mut self, node: &SyntaxNode) -> Value {
+	fn unary(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let (Some(operator), Some(operand)) = (operator(node), node.first_child()) else {
 			return Value::UNKNOWN;
 		};
@@ -284,7 +285,7 @@ impl Analyzer {
 		Value::UNKNOWN
 	}
 
-	fn binary(&mut self, node: &SyntaxNode) -> Value {
+	fn binary(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let mut operands = node.children();
 		let (Some(operator), Some(left), Some(right)) = (operator(node), operands.next(), operands.next()) else {
 			for operand in node.children() {
@@ -295,12 +296,12 @@ impl Analyzer {
 		let kind = operator.kind();
 		let left_value = self.expression(&left);
 		let right_value = self.expression(&right);
-		let invalid_operands = format!(
-			"Invalid arguments to operator '{}': '{}, {}'.",
-			operator.text(),
-			left_value.ty,
-			right_value.ty
-		);
+		let invalid_operands = |left_ty: &Ty, right_ty: &Ty| {
+			format!(
+				"Invalid arguments to operator '{}': '{left_ty}, {right_ty}'.",
+				operator.text()
+			)
+		};
 
 		if is_assignment(kind) {
 			self.check_writable(&left_value, left.text_range());
@@ -315,7 +316,8 @@ impl Analyzer {
 				ty::binary(kind, &left_value.ty, &right_value.ty).is_ok()
 			};
 			if !is_valid {
-				self.report(Check::TypeMismatch, invalid_operands, node.text_range());
+				let message = invalid_operands(&left_value.ty, &right_value.ty);
+				self.report(Check::TypeMismatch, message, node.text_range());
 			}
 			return Value::expression(left_value.ty);
 		}
@@ -328,11 +330,12 @@ impl Analyzer {
 			return Value::expression(result);
 		}
 
-		self.report(Check::TypeMismatch, invalid_operands, node.text_range());
+		let message = invalid_operands(&left_value.ty, &right_value.ty);
+		self.report(Check::TypeMismatch, message, node.text_range());
 		Value::UNKNOWN
 	}
 
-	fn check_swizzle_assignment(&mut self, target: &SyntaxNode) {
+	fn check_swizzle_assignment(&mut self, target: &SyntaxNode<'t>) {
 		if target.kind() != SyntaxKind::FieldExpr {
 			return;
 		}
@@ -354,7 +357,7 @@ impl Analyzer {
 	}
 
 	/// Godot warns about `POSITION = vec4(VERTEX, ...)`, which wrote model space into clip space before Godot 4.3.
-	fn check_position_write(&mut self, assignment: &SyntaxNode, target: &SyntaxNode, value: &SyntaxNode) {
+	fn check_position_write(&mut self, assignment: &SyntaxNode<'t>, target: &SyntaxNode<'t>, value: &SyntaxNode<'t>) {
 		let is_position = target.kind() == SyntaxKind::NameRef
 			&& target.text() == "POSITION"
 			&& self.lookup_local("POSITION").is_none()
@@ -364,14 +367,12 @@ impl Analyzer {
 			return;
 		}
 
-		let leading_tokens: Vec<String> = value
-			.descendants_with_tokens()
-			.filter_map(SyntaxElement::into_token)
+		let leading_tokens = value
+			.tokens()
 			.filter(|token| !token.kind().is_trivia())
-			.take(4)
-			.map(|token| token.text().to_owned())
-			.collect();
-		if leading_tokens == ["vec4", "(", "VERTEX", ","] {
+			.map(SyntaxToken::text)
+			.take(4);
+		if leading_tokens.eq(["vec4", "(", "VERTEX", ","]) {
 			self.report(
 				Check::MagicPositionWrite,
 				"You are attempting to assign the VERTEX position in model space to the vertex POSITION in clip space. The definition of clip space changed in version 4.3, so if this code was written prior to 4.3, it will not continue to work. Consider specifying the clip space z-component directly i.e. use `vec4(VERTEX.xy, 1.0, 1.0)`.",
@@ -381,12 +382,12 @@ impl Analyzer {
 	}
 
 	/// Godot warns when the operands right next to `==` or `!=` are both floats.
-	fn check_float_comparison(&mut self, comparison: &SyntaxNode, left: &SyntaxNode, right: &SyntaxNode) {
+	fn check_float_comparison(&mut self, comparison: &SyntaxNode<'t>, left: &SyntaxNode<'t>, right: &SyntaxNode<'t>) {
 		let (Some(left_operand), Some(right_operand)) = (rightmost_operand(left), leftmost_operand(right)) else {
 			return;
 		};
 
-		let is_float = |analyzer: &Self, node: &SyntaxNode| analyzer.expression_type(node).is(DataType::Float);
+		let is_float = |analyzer: &Self, node: &SyntaxNode<'t>| analyzer.expression_type(node).is(DataType::Float);
 		if is_float(self, &left_operand) && is_float(self, &right_operand) {
 			self.report(
 				Check::FloatComparison,
@@ -396,12 +397,15 @@ impl Analyzer {
 		}
 	}
 
-	fn ternary(&mut self, node: &SyntaxNode) -> Value {
-		let parts: Vec<SyntaxNode> = node.children().collect();
-		let values: Vec<Value> = parts.iter().map(|part| self.expression(part)).collect();
-		let [condition, when_true, when_false] = values.as_slice() else {
+	fn ternary(&mut self, node: &SyntaxNode<'t>) -> Value {
+		let mut values = node.children().map(|part| self.expression(&part));
+		let (Some(condition), Some(when_true), Some(when_false)) = (values.next(), values.next(), values.next()) else {
 			return Value::UNKNOWN;
 		};
+		let has_more_parts = values.count() > 0;
+		if has_more_parts {
+			return Value::UNKNOWN;
+		}
 
 		let is_valid = (condition.ty.is_unknown() || condition.ty.is(DataType::Bool))
 			&& !when_true.ty.differs_from(&when_false.ty);
@@ -418,13 +422,13 @@ impl Analyzer {
 		}
 
 		Value::expression(if when_true.ty.is_unknown() {
-			when_false.ty.clone()
+			when_false.ty
 		} else {
-			when_true.ty.clone()
+			when_true.ty
 		})
 	}
 
-	fn index(&mut self, node: &SyntaxNode) -> Value {
+	fn index(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let mut parts = node.children();
 		let Some(base) = parts.next() else {
 			return Value::UNKNOWN;
@@ -483,7 +487,7 @@ impl Analyzer {
 		}
 	}
 
-	fn field(&mut self, node: &SyntaxNode) -> Value {
+	fn field(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let Some(base) = node.first_child() else {
 			return Value::UNKNOWN;
 		};
@@ -500,8 +504,8 @@ impl Analyzer {
 		let result = match &base_value.ty.base {
 			Base::Struct(name) => self
 				.structs
-				.get(name)
-				.and_then(|fields| fields.iter().find(|(field_name, _)| field_name == text))
+				.get(name.as_str())
+				.and_then(|fields| fields.iter().find(|(field_name, _)| *field_name == text))
 				.map(|(_, field_ty)| field_ty.clone())
 				.ok_or_else(|| format!("Invalid member for '{name}' expression: '.{text}'.")),
 			Base::Data(data_type) => swizzle(*data_type, text).map(Ty::data),
@@ -521,45 +525,54 @@ impl Analyzer {
 		}
 	}
 
-	fn call(&mut self, node: &SyntaxNode) -> Value {
+	fn call(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let Some(callee) = node.first_child() else {
 			return Value::UNKNOWN;
 		};
-		let argument_nodes: Vec<SyntaxNode> = child(node, SyntaxKind::ArgList)
-			.map_or_default(|list| list.children().filter(|part| is_expression(part.kind())).collect());
+		let mut argument_nodes = self.node_buffers.pop().unwrap_or_default();
+		if let Some(list) = child(node, SyntaxKind::ArgList) {
+			argument_nodes.extend(list.children().filter(|part| is_expression(part.kind())));
+		}
+		let mut arguments = self.value_buffers.pop().unwrap_or_default();
 
-		match callee.kind() {
+		let value = match callee.kind() {
 			SyntaxKind::FieldExpr => {
-				let arguments = self.arguments(&argument_nodes);
+				self.arguments(&argument_nodes, &mut arguments);
 				self.method_call(&callee, &arguments)
 			}
 			SyntaxKind::IndexExpr => {
-				let arguments = self.arguments(&argument_nodes);
+				self.arguments(&argument_nodes, &mut arguments);
 				self.array_constructor(&callee, &arguments, &argument_nodes)
 			}
 			SyntaxKind::NameRef => {
-				let arguments = self.arguments(&argument_nodes);
-				let Some(name) = callee.first_token() else {
-					return Value::UNKNOWN;
-				};
-				self.named_call(node, &name, &arguments, &argument_nodes)
+				self.arguments(&argument_nodes, &mut arguments);
+				match callee.first_token() {
+					Some(name) => self.named_call(node, &name, &mut arguments, &argument_nodes),
+					None => Value::UNKNOWN,
+				}
 			}
 			_ => {
 				self.expression(&callee);
-				self.arguments(&argument_nodes);
+				self.arguments(&argument_nodes, &mut arguments);
 				Value::UNKNOWN
 			}
+		};
+
+		argument_nodes.clear();
+		arguments.clear();
+		self.node_buffers.push(argument_nodes);
+		self.value_buffers.push(arguments);
+		value
+	}
+
+	fn arguments(&mut self, argument_nodes: &[SyntaxNode<'t>], arguments: &mut Vec<Value>) {
+		for argument in argument_nodes {
+			let value = self.expression(argument);
+			arguments.push(value);
 		}
 	}
 
-	fn arguments(&mut self, argument_nodes: &[SyntaxNode]) -> Vec<Value> {
-		argument_nodes
-			.iter()
-			.map(|argument| self.expression(argument))
-			.collect()
-	}
-
-	fn method_call(&mut self, callee: &SyntaxNode, arguments: &[Value]) -> Value {
+	fn method_call(&mut self, callee: &SyntaxNode<'t>, arguments: &[Value]) -> Value {
 		let Some(base) = callee.first_child() else {
 			return Value::UNKNOWN;
 		};
@@ -593,7 +606,12 @@ impl Analyzer {
 	}
 
 	/// `float[](a, b)` or `float[2](a, b)`.
-	fn array_constructor(&mut self, callee: &SyntaxNode, arguments: &[Value], argument_nodes: &[SyntaxNode]) -> Value {
+	fn array_constructor(
+		&mut self,
+		callee: &SyntaxNode<'t>,
+		arguments: &[Value],
+		argument_nodes: &[SyntaxNode<'t>],
+	) -> Value {
 		let Some(type_name) = callee
 			.first_child()
 			.filter(|base| base.kind() == SyntaxKind::NameRef)
@@ -646,26 +664,20 @@ impl Analyzer {
 
 	fn named_call(
 		&mut self,
-		call: &SyntaxNode,
-		name: &SyntaxToken,
-		arguments: &[Value],
-		argument_nodes: &[SyntaxNode],
+		call: &SyntaxNode<'t>,
+		name: &SyntaxToken<'t>,
+		arguments: &mut [Value],
+		argument_nodes: &[SyntaxNode<'t>],
 	) -> Value {
 		let text = name.text();
 
 		if DataType::from_name(text).is_some() {
-			let arguments: Vec<Value> = arguments
-				.iter()
-				.zip(argument_nodes)
-				.map(|(argument, argument_node)| {
-					if is_operator_bool(argument_node, argument) {
-						Value::UNKNOWN
-					} else {
-						argument.clone()
-					}
-				})
-				.collect();
-			return self.builtin_call(call, text, &arguments, argument_nodes);
+			for (argument, argument_node) in arguments.iter_mut().zip(argument_nodes) {
+				if is_operator_bool(argument_node, argument) {
+					*argument = Value::UNKNOWN;
+				}
+			}
+			return self.builtin_call(call, text, arguments, argument_nodes);
 		}
 		if let Some(fields) = self.structs.get(text).cloned() {
 			return self.struct_constructor(text, &fields, arguments, argument_nodes);
@@ -724,46 +736,38 @@ impl Analyzer {
 
 	fn builtin_call(
 		&mut self,
-		call: &SyntaxNode,
+		call: &SyntaxNode<'t>,
 		name: &str,
 		arguments: &[Value],
-		argument_nodes: &[SyntaxNode],
+		argument_nodes: &[SyntaxNode<'t>],
 	) -> Value {
-		let overloads: Vec<&builtins::BuiltinFunction> = builtins::builtin_function_overloads(name)
-			.filter(|overload| overload.arguments.len() == arguments.len())
-			.collect();
+		let overloads = || {
+			builtins::builtin_function_overloads(name).filter(|overload| overload.arguments.len() == arguments.len())
+		};
+		let fits = |overload: &builtins::BuiltinFunction| {
+			arguments
+				.iter()
+				.zip(overload.arguments)
+				.all(|(argument, parameter)| argument.fits(&Ty::data(*parameter)))
+		};
 
 		if arguments.iter().any(|argument| argument.ty.is_unknown()) {
-			let candidates: Vec<DataType> = overloads
-				.iter()
-				.filter(|overload| {
-					arguments
-						.iter()
-						.zip(overload.arguments)
-						.all(|(argument, parameter)| argument.fits(&Ty::data(*parameter)))
-				})
-				.map(|overload| overload.return_type)
-				.collect();
-			return match candidates.split_first() {
-				Some((first, rest)) if rest.iter().all(|other| other == first) => Value::expression(Ty::data(*first)),
+			let mut candidates = overloads()
+				.filter(|overload| fits(overload))
+				.map(|overload| overload.return_type);
+			return match candidates.next() {
+				Some(first) if candidates.all(|other| other == first) => Value::expression(Ty::data(first)),
 				_ => Value::UNKNOWN,
 			};
 		}
 
-		let maybe_exact = overloads.iter().find(|overload| {
+		let maybe_exact = overloads().find(|overload| {
 			arguments
 				.iter()
 				.zip(overload.arguments)
 				.all(|(argument, parameter)| argument.ty.is(*parameter))
 		});
-		let maybe_match = maybe_exact.or_else(|| {
-			overloads.iter().find(|overload| {
-				arguments
-					.iter()
-					.zip(overload.arguments)
-					.all(|(argument, parameter)| argument.fits(&Ty::data(*parameter)))
-			})
-		});
+		let maybe_match = maybe_exact.or_else(|| overloads().find(|overload| fits(overload)));
 		let Some(overload) = maybe_match else {
 			self.report(
 				Check::InvalidCall,
@@ -809,9 +813,9 @@ impl Analyzer {
 	fn struct_constructor(
 		&mut self,
 		name: &str,
-		fields: &[(String, Ty)],
+		fields: &[(&str, Ty)],
 		arguments: &[Value],
-		argument_nodes: &[SyntaxNode],
+		argument_nodes: &[SyntaxNode<'t>],
 	) -> Value {
 		if fields.len() == arguments.len() {
 			for ((_, field_ty), (argument, argument_node)) in fields.iter().zip(arguments.iter().zip(argument_nodes)) {
@@ -833,12 +837,12 @@ impl Analyzer {
 
 	fn user_call(
 		&mut self,
-		call: &SyntaxNode,
-		name: &SyntaxToken,
+		call: &SyntaxNode<'t>,
+		name: &SyntaxToken<'t>,
 		overloads: &[Function],
 		maybe_current: Option<Function>,
 		arguments: &[Value],
-		argument_nodes: &[SyntaxNode],
+		argument_nodes: &[SyntaxNode<'t>],
 	) -> Value {
 		let text = name.text();
 		let accepts = |function: &Function, is_exact: bool| {
@@ -911,7 +915,7 @@ impl Analyzer {
 		Value::UNKNOWN
 	}
 
-	fn check_out_arguments(&mut self, function: &Function, arguments: &[Value], argument_nodes: &[SyntaxNode]) {
+	fn check_out_arguments(&mut self, function: &Function, arguments: &[Value], argument_nodes: &[SyntaxNode<'t>]) {
 		for ((parameter, argument), argument_node) in function.parameters.iter().zip(arguments).zip(argument_nodes) {
 			let qualifier = match parameter.qualifier {
 				Qualifier::In => continue,

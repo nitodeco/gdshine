@@ -1,7 +1,5 @@
 //! Facts about a shader's comments and directives, gathered in one walk over its tokens.
 
-use std::collections::HashSet;
-
 use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize};
 
 use crate::{Diagnostic, Rule};
@@ -24,25 +22,23 @@ enum SuppressedRules {
 }
 
 #[derive(Default)]
-pub(crate) struct Trivia {
-	/// The identifiers in preprocessor directives.
-	pub(crate) directive_words: HashSet<String>,
+pub(crate) struct Trivia<'t> {
+	/// The preprocessor directives.
+	directives: Vec<&'t str>,
 	/// Whether the shader includes another file.
 	pub(crate) has_include: bool,
 	/// The names `#define` directives define, with where they are.
-	pub(crate) macro_names: Vec<(String, TextRange)>,
+	pub(crate) macro_names: Vec<(&'t str, TextRange)>,
 	suppressions: Vec<Suppression>,
 }
 
 /// The name a `#define` directive at `offset` defines, and where the name is.
-fn defined_macro(directive: &str, offset: TextSize) -> Option<(String, TextRange)> {
+fn defined_macro(directive: &str, offset: TextSize) -> Option<(&str, TextRange)> {
 	let after_hash = directive.strip_prefix('#')?;
 	let after_keyword = after_hash.trim_start().strip_prefix("define")?;
 	let name_start = directive.len() - after_keyword.trim_start().len();
-	let name: String = directive[name_start..]
-		.chars()
-		.take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
-		.collect();
+	let rest = &directive[name_start..];
+	let name = &rest[..rest.bytes().take_while(|&byte| is_word_byte(byte)).count()];
 	if name.is_empty() {
 		return None;
 	}
@@ -52,8 +48,8 @@ fn defined_macro(directive: &str, offset: TextSize) -> Option<(String, TextRange
 	Some((name, range))
 }
 
-impl Trivia {
-	pub(crate) fn scan(root: &SyntaxNode) -> Self {
+impl<'t> Trivia<'t> {
+	pub(crate) fn scan(root: &SyntaxNode<'t>) -> Self {
 		let mut trivia = Trivia::default();
 		let mut is_at_line_start = true;
 		for token in root.tokens() {
@@ -66,7 +62,7 @@ impl Trivia {
 					if let Some((name, range)) = defined_macro(text, offset) {
 						trivia.macro_names.push((name, range));
 					}
-					trivia.directive_words.extend(words(text).map(str::to_owned));
+					trivia.directives.push(text);
 				}
 				SyntaxKind::LineComment => {
 					if let Some(rules) = parse_suppression(token.text()) {
@@ -83,6 +79,11 @@ impl Trivia {
 			is_at_line_start = kind == SyntaxKind::Whitespace && (is_at_line_start || token.text().contains('\n'));
 		}
 		trivia
+	}
+
+	/// Whether a preprocessor directive mentions `word`, such as a macro that may expand to code using it.
+	pub(crate) fn has_directive_word(&self, word: &str) -> bool {
+		self.directives.iter().any(|directive| contains_word(directive, word))
 	}
 
 	/// Removes the diagnostics that `// gdshine-ignore` comments suppress.
@@ -133,8 +134,16 @@ fn parse_suppression(comment: &str) -> Option<SuppressedRules> {
 	Some(SuppressedRules::Only(rules))
 }
 
-/// The identifiers in a piece of text.
-fn words(text: &str) -> impl Iterator<Item = &str> {
-	text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-		.filter(|word| !word.is_empty())
+fn is_word_byte(byte: u8) -> bool {
+	byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Whether `text` has `word` in it as a whole identifier.
+pub(crate) fn contains_word(text: &str, word: &str) -> bool {
+	let bytes = text.as_bytes();
+	text.match_indices(word).any(|(start, _)| {
+		let is_word_start = start.checked_sub(1).is_none_or(|before| !is_word_byte(bytes[before]));
+		let is_word_end = bytes.get(start + word.len()).is_none_or(|&after| !is_word_byte(after));
+		is_word_start && is_word_end
+	})
 }

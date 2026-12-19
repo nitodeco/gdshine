@@ -1,10 +1,10 @@
 //! Runs Godot's compile-time checks on a shader, after preprocessing it.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 
 use gdshine_semantic::analysis::{self, Check, Options};
-use gdshine_semantic::preprocessor::{IncludeResolver, Preprocessed, SourceLocation, preprocess};
-use gdshine_syntax::{SyntaxNode, TextRange, TextSize};
+use gdshine_semantic::preprocessor::{IncludeResolver, Preprocessed, SourceLocation, preprocess_tokens};
+use gdshine_syntax::{SyntaxNode, TextRange, TextSize, Token};
 
 use crate::{Diagnostic, Rule};
 
@@ -54,39 +54,31 @@ fn place(preprocessed: &Preprocessed, location: &SourceLocation, message: String
 }
 
 /// What [`analyze`] found.
-pub(crate) struct Analysis {
+pub(crate) struct Analysis<'a> {
 	pub(crate) diagnostics: Vec<Diagnostic>,
-	/// Every word in the files the shader includes, when they could all be read.
-	pub(crate) maybe_included_words: Option<HashSet<String>>,
-}
-
-fn included_words(preprocessed: &Preprocessed) -> HashSet<String> {
-	preprocessed
-		.files
-		.iter()
-		.skip(1)
-		.flat_map(|file| {
-			file.text
-				.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-				.filter(|word| !word.is_empty())
-				.map(str::to_owned)
-				.collect::<Vec<_>>()
-		})
-		.collect()
+	/// The text of the files the shader includes, when they could all be read.
+	pub(crate) maybe_included_texts: Option<Vec<Cow<'a, str>>>,
 }
 
 /// Preprocesses a shader, following its includes with `resolver`, and runs Godot's compile-time checks on the result.
 /// `root` is the parsed `source`, reused when preprocessing changes nothing. `name` identifies the shader to the
 /// resolver, and `is_include` tells whether it is an include file.
 #[must_use]
-pub(crate) fn analyze(
+pub(crate) fn analyze<'a>(
 	root: &SyntaxNode,
-	name: &str,
-	source: &str,
+	name: &'a str,
+	source: &'a str,
 	resolver: &dyn IncludeResolver,
 	is_include: bool,
-) -> Analysis {
-	let preprocessed = preprocess(name, source, resolver);
+) -> Analysis<'a> {
+	let tokens: Vec<Token> = root
+		.tokens()
+		.map(|token| Token {
+			kind: token.kind(),
+			len: token.text_range().len(),
+		})
+		.collect();
+	let preprocessed = preprocess_tokens(name, source, &tokens, resolver);
 	let mut diagnostics: Vec<Diagnostic> = preprocessed
 		.errors
 		.iter()
@@ -94,14 +86,14 @@ pub(crate) fn analyze(
 		.collect();
 
 	let reparsed;
-	let analyzed_root = if preprocessed.text == source {
+	let analyzed_root = if preprocessed.is_unchanged {
 		*root
 	} else {
 		reparsed = gdshine_syntax::parse(&preprocessed.text);
 		if !reparsed.errors().is_empty() {
 			return Analysis {
 				diagnostics,
-				maybe_included_words: None,
+				maybe_included_texts: None,
 			};
 		}
 		reparsed.syntax()
@@ -120,9 +112,12 @@ pub(crate) fn analyze(
 
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
 	diagnostics.dedup();
-	let maybe_included_words = preprocessed.errors.is_empty().then(|| included_words(&preprocessed));
+	let maybe_included_texts = preprocessed
+		.errors
+		.is_empty()
+		.then(|| preprocessed.files.into_iter().skip(1).map(|file| file.text).collect());
 	Analysis {
 		diagnostics,
-		maybe_included_words,
+		maybe_included_texts,
 	}
 }

@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 gdshine_semantic.workspace = true
 gdshine_syntax.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

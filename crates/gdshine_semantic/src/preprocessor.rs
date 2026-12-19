@@ -3,10 +3,11 @@
 //! The output is the code Godot's compiler sees, with a map from every piece of it back to where it came from, so
 //! problems found in the output can be reported in the original files.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::ops::Range;
 
-use gdshine_syntax::{SyntaxKind, tokenize};
+use gdshine_syntax::{SyntaxKind, Token, tokenize};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// How deep includes may nest, as in Godot.
 const MAX_INCLUDE_DEPTH: usize = 25;
@@ -41,9 +42,9 @@ impl IncludeResolver for NoIncludes {
 
 /// A file that contributed to the output: the shader itself (index 0) or an included file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceFile {
-	pub name: String,
-	pub text: String,
+pub struct SourceFile<'a> {
+	pub name: Cow<'a, str>,
+	pub text: Cow<'a, str>,
 	/// The file and range of the `#include` that brought this file in, or `None` for the shader itself.
 	pub maybe_included_at: Option<(usize, Range<usize>)>,
 }
@@ -68,12 +69,14 @@ pub struct PreprocessorError {
 
 /// The preprocessed code and how to map it back.
 #[derive(Debug, Default)]
-pub struct Preprocessed {
-	pub text: String,
-	pub files: Vec<SourceFile>,
+pub struct Preprocessed<'a> {
+	pub text: Cow<'a, str>,
+	pub files: Vec<SourceFile<'a>>,
 	pub errors: Vec<PreprocessorError>,
 	/// The names of all macros defined anywhere, active or not.
 	pub macro_names: HashSet<String>,
+	/// Whether preprocessing changed nothing, so the output is the shader itself.
+	pub is_unchanged: bool,
 	segments: Vec<Segment>,
 }
 
@@ -84,7 +87,7 @@ pub struct SourceLocation {
 	pub range: Range<usize>,
 }
 
-impl Preprocessed {
+impl Preprocessed<'_> {
 	/// The range in the shader itself that a location stands for: the location, or the `#include` that led to it.
 	#[must_use]
 	pub fn main_file_range(&self, location: &SourceLocation) -> Range<usize> {
@@ -129,9 +132,60 @@ impl Preprocessed {
 
 /// Preprocesses a shader as Godot does.
 #[must_use]
-pub fn preprocess(name: &str, text: &str, resolver: &dyn IncludeResolver) -> Preprocessed {
+pub fn preprocess<'a>(name: &'a str, text: &'a str, resolver: &dyn IncludeResolver) -> Preprocessed<'a> {
+	preprocess_tokens(name, text, &tokenize(text).tokens, resolver)
+}
+
+/// Whether a shader with these tokens has nothing to preprocess: no directives and no predefined macros.
+fn has_nothing_to_preprocess(text: &str, tokens: &[Token]) -> bool {
+	let shortest_define = BUILTIN_DEFINES.iter().map(|(name, _)| name.len()).min().unwrap_or(0);
+	let mut offset = 0;
+	tokens.iter().all(|token| {
+		let start = offset;
+		offset += usize::from(token.len);
+		match token.kind {
+			SyntaxKind::PreprocessorDirective => false,
+			SyntaxKind::Ident if offset - start >= shortest_define => {
+				let word = &text[start..offset];
+				!BUILTIN_DEFINES.iter().any(|(name, _)| *name == word)
+			}
+			_ => true,
+		}
+	})
+}
+
+/// Preprocesses a shader that is already split into `tokens`, as [`tokenize`] does.
+#[must_use]
+pub fn preprocess_tokens<'a>(
+	name: &'a str,
+	text: &'a str,
+	tokens: &[Token],
+	resolver: &dyn IncludeResolver,
+) -> Preprocessed<'a> {
+	let main_file = SourceFile {
+		name: Cow::Borrowed(name),
+		text: Cow::Borrowed(text),
+		maybe_included_at: None,
+	};
+	if has_nothing_to_preprocess(text, tokens) {
+		let segment = Segment {
+			output: 0..text.len(),
+			file: 0,
+			source: 0..text.len(),
+			is_copy: true,
+		};
+		return Preprocessed {
+			text: Cow::Borrowed(text),
+			files: vec![main_file],
+			is_unchanged: true,
+			segments: if text.is_empty() { Vec::new() } else { vec![segment] },
+			..Preprocessed::default()
+		};
+	}
+
 	let mut preprocessor = Preprocessor {
 		resolver,
+		text: String::with_capacity(text.len()),
 		output: Preprocessed::default(),
 		macros: BUILTIN_DEFINES
 			.iter()
@@ -140,12 +194,17 @@ pub fn preprocess(name: &str, text: &str, resolver: &dyn IncludeResolver) -> Pre
 				((*name).to_owned(), Macro { parameters: None, body })
 			})
 			.collect(),
-		included: HashSet::new(),
+		included: HashSet::default(),
 		include_depth: 0,
 	};
 	preprocessor.included.insert(name.to_owned());
-	preprocessor.file(name, text, None);
-	preprocessor.output
+	preprocessor.output.files.push(main_file);
+	preprocessor.file(0, text, &source_tokens(text, tokens));
+
+	let mut output = preprocessor.output;
+	output.is_unchanged = preprocessor.text == text;
+	output.text = Cow::Owned(preprocessor.text);
+	output
 }
 
 #[derive(Debug, Clone)]
@@ -167,9 +226,11 @@ struct Condition {
 	range: Range<usize>,
 }
 
-struct Preprocessor<'a> {
-	resolver: &'a dyn IncludeResolver,
-	output: Preprocessed,
+struct Preprocessor<'a, 'r> {
+	resolver: &'r dyn IncludeResolver,
+	/// The preprocessed code so far.
+	text: String,
+	output: Preprocessed<'a>,
 	macros: HashMap<String, Macro>,
 	included: HashSet<String>,
 	include_depth: usize,
@@ -182,10 +243,9 @@ struct SourceToken<'a> {
 	range: Range<usize>,
 }
 
-fn source_tokens(text: &str) -> Vec<SourceToken<'_>> {
+fn source_tokens<'t>(text: &'t str, tokens: &[Token]) -> Vec<SourceToken<'t>> {
 	let mut offset = 0;
-	tokenize(text)
-		.tokens
+	tokens
 		.iter()
 		.map(|token| {
 			let length = usize::from(token.len);
@@ -200,38 +260,37 @@ fn source_tokens(text: &str) -> Vec<SourceToken<'_>> {
 		.collect()
 }
 
-impl Preprocessor<'_> {
-	fn file(&mut self, name: &str, text: &str, maybe_included_at: Option<(usize, Range<usize>)>) {
-		let file = self.output.files.len();
-		self.output.files.push(SourceFile {
-			name: name.to_owned(),
-			text: text.to_owned(),
-			maybe_included_at,
-		});
-
-		let tokens = source_tokens(text);
+impl Preprocessor<'_, '_> {
+	/// Preprocesses the text of the file at index `file`, which is split into `tokens`.
+	fn file(&mut self, file: usize, text: &str, tokens: &[SourceToken<'_>]) {
 		let mut conditions: Vec<Condition> = Vec::new();
+		// Where the code that is copied unchanged since the last directive or macro starts.
+		let mut maybe_copy_start: Option<usize> = None;
 		let mut index = 0;
 		while let Some(token) = tokens.get(index) {
 			let is_active = conditions.last().is_none_or(|condition| condition.is_active);
-			if token.kind == SyntaxKind::PreprocessorDirective {
+			let is_directive = token.kind == SyntaxKind::PreprocessorDirective;
+			let is_macro = token.kind == SyntaxKind::Ident && self.macros.contains_key(token.text);
+			if is_active && !is_directive && !is_macro {
+				maybe_copy_start.get_or_insert(token.range.start);
+				index += 1;
+				continue;
+			}
+
+			if let Some(start) = maybe_copy_start.take() {
+				self.emit_copy(file, start..token.range.start, &text[start..token.range.start]);
+			}
+			if is_directive {
 				self.directive(file, token, &mut conditions);
 				index += 1;
-				continue;
-			}
-
-			if !is_active {
+			} else if is_active {
+				index = self.expand_invocation(file, tokens, index);
+			} else {
 				index += 1;
-				continue;
 			}
-
-			if token.kind == SyntaxKind::Ident && self.macros.contains_key(token.text) {
-				index = self.expand_invocation(file, &tokens, index);
-				continue;
-			}
-
-			self.emit_copy(file, token.range.clone(), token.text);
-			index += 1;
+		}
+		if let Some(start) = maybe_copy_start {
+			self.emit_copy(file, start..text.len(), &text[start..]);
 		}
 
 		for condition in conditions {
@@ -240,16 +299,16 @@ impl Preprocessor<'_> {
 	}
 
 	fn emit_copy(&mut self, file: usize, source: Range<usize>, text: &str) {
-		let start = self.output.text.len();
-		self.output.text.push_str(text);
+		let start = self.text.len();
+		self.text.push_str(text);
 		let is_copy = text.len() == source.len();
-		self.push_segment(start..self.output.text.len(), file, source, is_copy);
+		self.push_segment(start..self.text.len(), file, source, is_copy);
 	}
 
 	fn emit_expansion(&mut self, file: usize, source: Range<usize>, text: &str) {
-		let start = self.output.text.len();
-		self.output.text.push_str(text);
-		self.push_segment(start..self.output.text.len(), file, source, false);
+		let start = self.text.len();
+		self.text.push_str(text);
+		self.push_segment(start..self.text.len(), file, source, false);
 	}
 
 	fn push_segment(&mut self, output: Range<usize>, file: usize, source: Range<usize>, is_copy: bool) {
@@ -382,8 +441,9 @@ impl Preprocessor<'_> {
 			return;
 		}
 
+		let body = body.trim();
 		let body = merge_token_pasting(
-			source_tokens(body.trim())
+			source_tokens(body, &tokenize(body).tokens)
 				.into_iter()
 				.filter(|token| !matches!(token.kind, SyntaxKind::LineComment | SyntaxKind::BlockComment))
 				.map(|token| (token.kind, token.text.to_owned())),
@@ -398,8 +458,7 @@ impl Preprocessor<'_> {
 			return;
 		};
 
-		let from_file = self.output.files[file].name.clone();
-		let Some((name, text)) = self.resolver.resolve(&from_file, path) else {
+		let Some((name, text)) = self.resolver.resolve(&self.output.files[file].name, path) else {
 			self.error(file, range, format!("Shader include file does not exist: {path}"));
 			return;
 		};
@@ -415,9 +474,15 @@ impl Preprocessor<'_> {
 
 		let first_new_file = self.output.files.len();
 		let first_new_error = self.output.errors.len();
+		self.output.files.push(SourceFile {
+			name: Cow::Owned(name),
+			text: Cow::Borrowed(""),
+			maybe_included_at: Some((file, range.clone())),
+		});
 		self.include_depth += 1;
-		self.file(&name, &text, Some((file, range.clone())));
+		self.file(first_new_file, &text, &source_tokens(&text, &tokenize(&text).tokens));
 		self.include_depth -= 1;
+		self.output.files[first_new_file].text = Cow::Owned(text);
 
 		let new_errors = self.output.errors.split_off(first_new_error);
 		for included_error in new_errors {
@@ -433,7 +498,7 @@ impl Preprocessor<'_> {
 			};
 			self.error(file, range.clone(), message);
 		}
-		self.output.text.push('\n');
+		self.text.push('\n');
 	}
 
 	/// Evaluates the condition of an `#if`, `#ifdef` or `#ifndef`.
@@ -460,7 +525,7 @@ impl Preprocessor<'_> {
 
 	/// The tokens of a condition with `defined` resolved and macros expanded.
 	fn condition_tokens(&self, argument: &str) -> Vec<(SyntaxKind, String)> {
-		let raw: Vec<(SyntaxKind, String)> = source_tokens(argument)
+		let raw: Vec<(SyntaxKind, String)> = source_tokens(argument, &tokenize(argument).tokens)
 			.into_iter()
 			.filter(|token| !token.kind.is_trivia())
 			.map(|token| (token.kind, token.text.to_owned()))

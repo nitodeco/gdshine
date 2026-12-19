@@ -1,0 +1,6 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/unused_global_include.gdshader
+---
+

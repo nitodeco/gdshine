@@ -15,17 +15,27 @@ pub enum Rule {
 	SelfAssignment,
 	SmoothstepEqualEdges,
 	UnreachableCode,
+	UnusedConstant,
+	UnusedFunction,
+	UnusedStruct,
+	UnusedUniform,
 	UnusedVariable,
+	UnusedVarying,
 }
 
 impl Rule {
-	pub const ALL: [Rule; 6] = [
+	pub const ALL: [Rule; 11] = [
 		Rule::DivisionByZero,
 		Rule::InvalidMathArgument,
 		Rule::SelfAssignment,
 		Rule::SmoothstepEqualEdges,
 		Rule::UnreachableCode,
+		Rule::UnusedConstant,
+		Rule::UnusedFunction,
+		Rule::UnusedStruct,
+		Rule::UnusedUniform,
 		Rule::UnusedVariable,
+		Rule::UnusedVarying,
 	];
 
 	/// The name used in configuration, suppression comments and output.
@@ -37,7 +47,12 @@ impl Rule {
 			Rule::SelfAssignment => "self-assignment",
 			Rule::SmoothstepEqualEdges => "smoothstep-equal-edges",
 			Rule::UnreachableCode => "unreachable-code",
+			Rule::UnusedConstant => "unused-constant",
+			Rule::UnusedFunction => "unused-function",
+			Rule::UnusedStruct => "unused-struct",
+			Rule::UnusedUniform => "unused-uniform",
 			Rule::UnusedVariable => "unused-variable",
+			Rule::UnusedVarying => "unused-varying",
 		}
 	}
 
@@ -73,9 +88,11 @@ impl Diagnostic {
 pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 	let mut diagnostics = Vec::new();
 	let mut unused_variables = rules::unused_variable::UnusedVariables::default();
+	let mut unused_globals = rules::unused_global::UnusedGlobals::default();
 
 	for node in root.descendants() {
 		unused_variables.visit(&node);
+		unused_globals.visit(&node);
 		match node.kind() {
 			SyntaxKind::BinaryExpr => {
 				rules::division_by_zero::check(&node, &mut diagnostics);
@@ -94,6 +111,7 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 
 	let trivia = Trivia::scan(root.green());
 	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
+	unused_globals.finish(&trivia, &mut diagnostics);
 
 	diagnostics.retain(|diagnostic| !trivia.is_suppressed(diagnostic));
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));

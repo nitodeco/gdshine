@@ -1,0 +1,10 @@
+---
+source: crates/gdshine_linter/src/lib.test.rs
+expression: lint_report(&text)
+input_file: crates/gdshine_linter/src/__test__/linter/unused_global.gdshader
+---
+7: unused-uniform uniform `unused_texture` is never used: `unused_texture`
+9: unused-varying varying `unused_height` is never used: `unused_height`
+11: unused-constant constant `UNUSED_COUNT` is never used: `UNUSED_COUNT`
+17: unused-struct struct `UnusedLayer` is never used: `UnusedLayer`
+25: unused-function function `unused_helper` is never used: `unused_helper`

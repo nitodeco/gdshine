@@ -29,6 +29,7 @@ Pass files or directories to work on those instead. Directories are searched rec
 | `smoothstep-equal-edges` | `smoothstep` with equal edges, which is undefined |
 | `unreachable-code` | Statements after `return`, `discard`, `break` or `continue` |
 | `unused-variable` | Local variables that are never used; names starting with `_` are allowed |
+| `unused-uniform`, `unused-varying`, `unused-constant`, `unused-function`, `unused-struct` | Declarations that are never used, in shaders with a `shader_type` and no `#include` |
 
 Rules only run on shaders without syntax errors. To silence a rule for one line, put a comment above it or at its end:
 

@@ -26,6 +26,8 @@ enum SuppressedRules {
 pub(crate) struct Trivia {
 	/// The identifiers in preprocessor directives.
 	pub(crate) directive_words: HashSet<String>,
+	/// Whether the shader includes another file.
+	pub(crate) has_include: bool,
 	/// The offset each line starts at.
 	line_starts: Vec<TextSize>,
 	suppressions: Vec<Suppression>,
@@ -57,6 +59,7 @@ impl Trivia {
 
 			match kind {
 				SyntaxKind::PreprocessorDirective => {
+					self.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
 					self.directive_words.extend(words(text).map(str::to_owned));
 				}
 				SyntaxKind::LineComment => {

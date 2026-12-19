@@ -68,7 +68,7 @@ ignore = ["unused-variable"]
 
 ## Performance
 
-On an Apple M1 Pro, gdshine checks and lints 600 shaders (51,800 lines) in about 38 ms and verifies their formatting in about 31 ms, using under 8 MB of memory. The release binary is about 1.7 MB.
+On an Apple M1 Pro, gdshine checks and lints 600 shaders (51,800 lines) in about 40 ms and verifies their formatting in about 33 ms, using under 9 MB of memory. The release binary is about 1.8 MB.
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 

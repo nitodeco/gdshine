@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "gdshine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "annotate-snippets",
  "anstream",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "gdshine_formatter"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gdshine_syntax",
  "insta",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "gdshine_linter"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gdshine_semantic",
  "gdshine_syntax",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "gdshine_semantic"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gdshine_syntax",
  "insta",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "gdshine_syntax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "insta",
  "rowan",

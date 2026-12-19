@@ -1,0 +1,61 @@
+name: gdshine
+description: Check and format Godot shaders with gdshine
+author: Nico Möhn
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  args:
+    description: The gdshine command to run, such as `check` or `format --check`. `check` annotates problems in pull requests.
+    default: check
+  version:
+    description: The gdshine release to use, such as `v0.1.0`, or `latest`.
+    default: latest
+  working-directory:
+    description: The directory to run gdshine in.
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Install gdshine
+      shell: bash
+      env:
+        GDSHINE_VERSION: ${{ inputs.version }}
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          macOS-ARM64) target="aarch64-apple-darwin" ;;
+          macOS-X64) target="x86_64-apple-darwin" ;;
+          Linux-ARM64) target="aarch64-unknown-linux-musl" ;;
+          Linux-X64) target="x86_64-unknown-linux-musl" ;;
+          Windows-ARM64) target="aarch64-pc-windows-msvc" ;;
+          Windows-X64) target="x86_64-pc-windows-msvc" ;;
+          *) echo "::error::gdshine has no release for $RUNNER_OS on $RUNNER_ARCH"; exit 1 ;;
+        esac
+        if [ "$GDSHINE_VERSION" = "latest" ]; then
+          base_url="https://github.com/nitodeco/gdshine/releases/latest/download"
+        else
+          base_url="https://github.com/nitodeco/gdshine/releases/download/$GDSHINE_VERSION"
+        fi
+        install_dir="$RUNNER_TEMP/gdshine"
+        mkdir -p "$install_dir"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          curl -fsSL "$base_url/gdshine-$target.zip" -o "$install_dir/gdshine.zip"
+          unzip -o -q "$install_dir/gdshine.zip" -d "$install_dir"
+        else
+          curl -fsSL "$base_url/gdshine-$target.tar.gz" | tar -xz -C "$install_dir"
+        fi
+        echo "$install_dir" >> "$GITHUB_PATH"
+
+    - name: Run gdshine
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GDSHINE_ARGS: ${{ inputs.args }}
+      run: |
+        read -r -a arguments <<< "$GDSHINE_ARGS"
+        if [ "${arguments[0]}" = "check" ] && [[ " $GDSHINE_ARGS " != *" --output-format"* ]]; then
+          arguments+=(--output-format github)
+        fi
+        gdshine "${arguments[@]}"

@@ -10,7 +10,25 @@ gdshine checks and formats Godot shader files (`.gdshader`, `.gdshaderinc`) from
 ## Installation
 
 ```bash
-cargo install --locked --git https://github.com/nitodeco/gdshine gdshine
+brew install nitodeco/tap/gdshine                                                      # macOS and Linux
+curl -LsSf https://github.com/nitodeco/gdshine/releases/latest/download/install.sh | sh  # macOS and Linux
+cargo install --locked gdshine                                                         # from source
+```
+
+On Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nitodeco/gdshine/releases/latest/download/install.ps1 | iex"
+```
+
+Binaries for macOS, Linux and Windows on x86-64 and ARM are on the [releases page](https://github.com/nitodeco/gdshine/releases).
+
+### GitHub Actions
+
+```yaml
+- uses: nitodeco/gdshine@v0
+  with:
+    args: check # problems are annotated in pull requests; use `format --check` to check formatting
 ```
 
 ## Usage

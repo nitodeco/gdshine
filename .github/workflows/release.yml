@@ -1,0 +1,151 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the binaries, publishes a GitHub release with them, and updates the Homebrew tap
+# and crates.io. Running the workflow by hand only builds, to try the release before tagging.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-latest }
+          - { target: x86_64-apple-darwin, runner: macos-latest }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          archive="gdshine-${{ matrix.target }}"
+          binary_dir="target/${{ matrix.target }}/release"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp "$binary_dir/gdshine.exe" LICENSE README.md dist/
+            (cd dist && 7z a -tzip "../$archive.zip" gdshine.exe LICENSE README.md > /dev/null)
+            archive_file="$archive.zip"
+          else
+            cp "$binary_dir/gdshine" LICENSE README.md dist/
+            tar -czf "$archive.tar.gz" -C dist gdshine LICENSE README.md
+            archive_file="$archive.tar.gz"
+          fi
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive_file" > "$archive_file.sha256"
+          else
+            shasum -a 256 "$archive_file" > "$archive_file.sha256"
+          fi
+          mkdir upload
+          mv "$archive_file" "$archive_file.sha256" upload/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gdshine-${{ matrix.target }}
+          path: upload/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp scripts/install.sh scripts/install.ps1 artifacts/
+          gh release create "$GITHUB_REF_NAME" artifacts/* --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Move the major version tag used by the GitHub Action
+        run: |
+          major_tag="${GITHUB_REF_NAME%%.*}"
+          git tag -f "$major_tag"
+          git push -f origin "refs/tags/$major_tag"
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/checkout@v7
+        with:
+          repository: nitodeco/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Commit formula
+        run: |
+          mkdir -p tap/Formula
+          scripts/homebrew_formula.sh "$GITHUB_REF_NAME" artifacts > tap/Formula/gdshine.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/gdshine.rb
+          git commit -m "Update gdshine to $GITHUB_REF_NAME"
+          git push
+
+  crates:
+    name: Publish to crates.io
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --workspace --locked

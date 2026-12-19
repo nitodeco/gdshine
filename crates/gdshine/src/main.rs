@@ -4,6 +4,7 @@ mod diagnostics;
 mod files;
 mod format;
 mod includes;
+mod server;
 
 use std::process::ExitCode;
 
@@ -28,12 +29,15 @@ enum Command {
 	Check(check::CheckArgs),
 	/// Format shaders in place.
 	Format(format::FormatArgs),
+	/// Run the language server, which editors start to check and format shaders as you type.
+	Server,
 }
 
 fn main() -> ExitCode {
 	match Cli::parse().command {
 		Command::Check(arguments) => check::run(&arguments),
 		Command::Format(arguments) => format::run(&arguments),
+		Command::Server => server::run(),
 	}
 }
 

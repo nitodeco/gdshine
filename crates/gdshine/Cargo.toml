@@ -18,8 +18,11 @@ anstream.workspace = true
 clap.workspace = true
 gdshine_syntax.workspace = true
 ignore.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
 rayon.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [lints]

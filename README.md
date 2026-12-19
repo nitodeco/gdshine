@@ -28,6 +28,10 @@ Pass files or directories to work on those instead. Directories are searched rec
 
 `check` exits with 1 when it finds problems, and `format --check` when a file would change. Both exit with 2 when gdshine itself can't run.
 
+## Editors
+
+`gdshine server` runs a language server over standard input and output. It reports problems as you type, formats documents, and offers safe fixes as quick fixes and as a `source.fixAll.gdshine` action. Includes that are open in the editor are read with their unsaved changes.
+
 ## Compile checks
 
 `check` runs the checks Godot's shader compiler runs, with the same messages, so you see what Godot would reject without opening the editor. Errors make `check` fail; warnings are reported like lint problems.

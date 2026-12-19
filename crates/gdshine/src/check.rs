@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use gdshine_linter::{Diagnostic, Rule, Source};
+use gdshine_linter::{Diagnostic, IncludeResolver, Rule, Source};
 use gdshine_syntax::SyntaxError;
 use rayon::prelude::*;
 
@@ -41,25 +41,53 @@ enum CheckOutcome {
 }
 
 /// Parses a shader and, if it has no syntax errors, checks it with the enabled rules.
-fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOutcome {
-	let parsed = gdshine_syntax::parse(&source);
+pub fn check_text(
+	path: &Path,
+	source: &str,
+	enabled_rules: &[Rule],
+	resolver: &dyn IncludeResolver,
+) -> (Vec<SyntaxError>, Vec<Diagnostic>) {
+	let parsed = gdshine_syntax::parse(source);
 	let syntax_errors = parsed.errors().to_vec();
-	let diagnostics = if syntax_errors.is_empty() {
-		let name = includes::shader_name(path);
-		let shader = Source {
-			name: &name,
-			text: &source,
-			resolver: &FileIncludes,
-			is_include: includes::is_include(path),
-		};
-		gdshine_linter::check(&parsed.syntax(), &shader)
-			.into_iter()
-			.filter(|diagnostic| enabled_rules.contains(&diagnostic.rule))
-			.collect()
-	} else {
-		Vec::new()
-	};
+	if !syntax_errors.is_empty() {
+		return (syntax_errors, Vec::new());
+	}
 
+	let name = includes::shader_name(path);
+	let shader = Source {
+		name: &name,
+		text: source,
+		resolver,
+		is_include: includes::is_include(path),
+	};
+	let diagnostics = gdshine_linter::check(&parsed.syntax(), &shader)
+		.into_iter()
+		.filter(|diagnostic| enabled_rules.contains(&diagnostic.rule))
+		.collect();
+	(syntax_errors, diagnostics)
+}
+
+/// Applies safe fixes and checks again until none are left. Returns the fixed text and how many problems were fixed.
+pub fn fix_text(path: &Path, source: &str, enabled_rules: &[Rule], resolver: &dyn IncludeResolver) -> (String, usize) {
+	let mut text = source.to_owned();
+	let mut fixed_count = 0;
+	for _ in 0..MAX_FIX_ROUNDS {
+		let (_, diagnostics) = check_text(path, &text, enabled_rules, resolver);
+		let Some(fixed) = gdshine_linter::apply_fixes(&text, &diagnostics) else {
+			break;
+		};
+
+		fixed_count += diagnostics
+			.iter()
+			.filter(|diagnostic| diagnostic.maybe_fix.is_some())
+			.count();
+		text = fixed;
+	}
+	(text, fixed_count)
+}
+
+fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOutcome {
+	let (syntax_errors, diagnostics) = check_text(path, &source, enabled_rules, &FileIncludes);
 	CheckOutcome::Checked {
 		source,
 		syntax_errors,
@@ -68,44 +96,23 @@ fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOut
 	}
 }
 
-/// Checks a shader, applying safe fixes and checking again until none are left, then writes it back if it changed.
+/// Checks a shader after applying safe fixes, and writes it back if it changed.
 fn fix_source(path: &Path, original: &str, enabled_rules: &[Rule]) -> CheckOutcome {
-	let mut outcome = check_source(path, original.to_owned(), enabled_rules);
-	let mut fixed_count = 0;
-	for _ in 0..MAX_FIX_ROUNDS {
-		let CheckOutcome::Checked {
-			source, diagnostics, ..
-		} = &outcome
-		else {
-			break;
-		};
-		let Some(fixed) = gdshine_linter::apply_fixes(source, diagnostics) else {
-			break;
-		};
-
-		fixed_count += diagnostics
-			.iter()
-			.filter(|diagnostic| diagnostic.maybe_fix.is_some())
-			.count();
-		outcome = check_source(path, fixed, enabled_rules);
+	let (fixed, fixed_count) = fix_text(path, original, enabled_rules, &FileIncludes);
+	if fixed == original {
+		return check_source(path, fixed, enabled_rules);
 	}
 
-	match outcome {
-		CheckOutcome::Checked {
-			source,
-			syntax_errors,
-			diagnostics,
-			..
-		} if source != original => match fs::write(path, &source) {
-			Ok(()) => CheckOutcome::Checked {
-				source,
-				syntax_errors,
-				diagnostics,
-				fixed_count,
-			},
-			Err(error) => CheckOutcome::Unwritable(error),
-		},
-		outcome => outcome,
+	if let Err(error) = fs::write(path, &fixed) {
+		return CheckOutcome::Unwritable(error);
+	}
+
+	let (syntax_errors, diagnostics) = check_text(path, &fixed, enabled_rules, &FileIncludes);
+	CheckOutcome::Checked {
+		source: fixed,
+		syntax_errors,
+		diagnostics,
+		fixed_count,
 	}
 }
 

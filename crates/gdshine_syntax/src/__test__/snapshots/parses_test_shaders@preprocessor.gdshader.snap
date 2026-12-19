@@ -1,0 +1,106 @@
+---
+source: crates/gdshine_syntax/src/lib.test.rs
+expression: parse(&text).debug_dump()
+input_file: crates/gdshine_syntax/src/__test__/parser/preprocessor.gdshader
+---
+Root@0..340
+  LineComment@0..33 "// Shared helpers for ..."
+  Whitespace@33..34 "\n"
+  PreprocessorDirective@34..77 "#include \"res://shade ..."
+  Whitespace@77..78 "\n"
+  PreprocessorDirective@78..95 "#define SAMPLES 8"
+  Whitespace@95..96 "\n"
+  PreprocessorDirective@96..128 "#define SQUARE(x) \\\n\t ..."
+  Whitespace@128..130 "\n\n"
+  ShaderTypeDecl@130..150
+    ShaderTypeKw@130..141 "shader_type"
+    Whitespace@141..142 " "
+    Ident@142..149 "spatial"
+    Semicolon@149..150 ";"
+  Whitespace@150..152 "\n\n"
+  BlockComment@152..201 "/* Each sample is wei ..."
+  Whitespace@201..202 "\n"
+  FnDef@202..339
+    TypeRef@202..206
+      Ident@202..206 "void"
+    Whitespace@206..207 " "
+    Ident@207..215 "fragment"
+    ParamList@215..217
+      LParen@215..216 "("
+      RParen@216..217 ")"
+    Whitespace@217..218 " "
+    Block@218..339
+      LBrace@218..219 "{"
+      Whitespace@219..220 "\n"
+      PreprocessorDirective@220..234 "#ifdef USE_FOG"
+      Whitespace@234..236 "\n\t"
+      VarDecl@236..268
+        TypeRef@236..241
+          Ident@236..241 "float"
+        Whitespace@241..242 " "
+        Declarator@242..267
+          Ident@242..245 "fog"
+          Whitespace@245..246 " "
+          Eq@246..247 "="
+          Whitespace@247..248 " "
+          CallExpr@248..267
+            NameRef@248..254
+              Ident@248..254 "SQUARE"
+            ArgList@254..267
+              LParen@254..255 "("
+              FieldExpr@255..266
+                NameRef@255..264
+                  Ident@255..264 "FRAGCOORD"
+                Dot@264..265 "."
+                Ident@265..266 "z"
+              RParen@266..267 ")"
+        Semicolon@267..268 ";"
+      Whitespace@268..269 "\n"
+      PreprocessorDirective@269..274 "#else"
+      Whitespace@274..276 "\n\t"
+      VarDecl@276..292
+        TypeRef@276..281
+          Ident@276..281 "float"
+        Whitespace@281..282 " "
+        Declarator@282..291
+          Ident@282..285 "fog"
+          Whitespace@285..286 " "
+          Eq@286..287 "="
+          Whitespace@287..288 " "
+          Literal@288..291
+            FloatNumber@288..291 "0.0"
+        Semicolon@291..292 ";"
+      Whitespace@292..293 "\n"
+      PreprocessorDirective@293..299 "#endif"
+      Whitespace@299..301 "\n\t"
+      ExprStmt@301..337
+        BinaryExpr@301..336
+          NameRef@301..307
+            Ident@301..307 "ALBEDO"
+          Whitespace@307..308 " "
+          Eq@308..309 "="
+          Whitespace@309..310 " "
+          BinaryExpr@310..336
+            CallExpr@310..319
+              NameRef@310..314
+                Ident@310..314 "vec3"
+              ArgList@314..319
+                LParen@314..315 "("
+                NameRef@315..318
+                  Ident@315..318 "fog"
+                RParen@318..319 ")"
+            Whitespace@319..320 " "
+            Slash@320..321 "/"
+            Whitespace@321..322 " "
+            CallExpr@322..336
+              NameRef@322..327
+                Ident@322..327 "float"
+              ArgList@327..336
+                LParen@327..328 "("
+                NameRef@328..335
+                  Ident@328..335 "SAMPLES"
+                RParen@335..336 ")"
+        Semicolon@336..337 ";"
+      Whitespace@337..338 "\n"
+      RBrace@338..339 "}"
+  Whitespace@339..340 "\n"

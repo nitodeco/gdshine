@@ -1,0 +1,404 @@
+---
+source: crates/gdshine_syntax/src/lib.test.rs
+expression: parse(&text).debug_dump()
+input_file: crates/gdshine_syntax/src/__test__/parser/statements.gdshader
+---
+Root@0..584
+  ShaderTypeDecl@0..24
+    ShaderTypeKw@0..11 "shader_type"
+    Whitespace@11..12 " "
+    Ident@12..23 "canvas_item"
+    Semicolon@23..24 ";"
+  Whitespace@24..26 "\n\n"
+  FnDef@26..583
+    TypeRef@26..30
+      Ident@26..30 "void"
+    Whitespace@30..31 " "
+    Ident@31..39 "fragment"
+    ParamList@39..41
+      LParen@39..40 "("
+      RParen@40..41 ")"
+    Whitespace@41..42 " "
+    Block@42..583
+      LBrace@42..43 "{"
+      Whitespace@43..45 "\n\t"
+      VarDecl@45..63
+        TypeRef@45..50
+          Ident@45..50 "float"
+        Whitespace@50..51 " "
+        Declarator@51..62
+          Ident@51..56 "total"
+          Whitespace@56..57 " "
+          Eq@57..58 "="
+          Whitespace@58..59 " "
+          Literal@59..62
+            FloatNumber@59..62 "0.0"
+        Semicolon@62..63 ";"
+      Whitespace@63..65 "\n\t"
+      VarDecl@65..127
+        TypeRef@65..69
+          Ident@65..69 "vec2"
+        Whitespace@69..70 " "
+        Declarator@70..126
+          Ident@70..77 "offsets"
+          ArraySize@77..80
+            LBracket@77..78 "["
+            Literal@78..79
+              IntNumber@78..79 "3"
+            RBracket@79..80 "]"
+          Whitespace@80..81 " "
+          Eq@81..82 "="
+          Whitespace@82..83 " "
+          InitList@83..126
+            LBrace@83..84 "{"
+            CallExpr@84..93
+              NameRef@84..88
+                Ident@84..88 "vec2"
+              ArgList@88..93
+                LParen@88..89 "("
+                Literal@89..92
+                  FloatNumber@89..92 "0.0"
+                RParen@92..93 ")"
+            Comma@93..94 ","
+            Whitespace@94..95 " "
+            CallExpr@95..109
+              NameRef@95..99
+                Ident@95..99 "vec2"
+              ArgList@99..109
+                LParen@99..100 "("
+                Literal@100..103
+                  FloatNumber@100..103 "1.0"
+                Comma@103..104 ","
+                Whitespace@104..105 " "
+                Literal@105..108
+                  FloatNumber@105..108 "0.0"
+                RParen@108..109 ")"
+            Comma@109..110 ","
+            Whitespace@110..111 " "
+            CallExpr@111..125
+              NameRef@111..115
+                Ident@111..115 "vec2"
+              ArgList@115..125
+                LParen@115..116 "("
+                Literal@116..119
+                  FloatNumber@116..119 "0.0"
+                Comma@119..120 ","
+                Whitespace@120..121 " "
+                Literal@121..124
+                  FloatNumber@121..124 "1.0"
+                RParen@124..125 ")"
+            RBrace@125..126 "}"
+        Semicolon@126..127 ";"
+      Whitespace@127..129 "\n\t"
+      VarDecl@129..163
+        TypeRef@129..137
+          Ident@129..134 "float"
+          ArraySize@134..137
+            LBracket@134..135 "["
+            Literal@135..136
+              IntNumber@135..136 "2"
+            RBracket@136..137 "]"
+        Whitespace@137..138 " "
+        Declarator@138..162
+          Ident@138..142 "pair"
+          Whitespace@142..143 " "
+          Eq@143..144 "="
+          Whitespace@144..145 " "
+          CallExpr@145..162
+            IndexExpr@145..152
+              NameRef@145..150
+                Ident@145..150 "float"
+              LBracket@150..151 "["
+              RBracket@151..152 "]"
+            ArgList@152..162
+              LParen@152..153 "("
+              Literal@153..156
+                FloatNumber@153..156 "1.0"
+              Comma@156..157 ","
+              Whitespace@157..158 " "
+              Literal@158..161
+                FloatNumber@158..161 "2.0"
+              RParen@161..162 ")"
+        Semicolon@162..163 ";"
+      Whitespace@163..165 "\n\t"
+      VarDecl@165..177
+        TypeRef@165..170
+          Ident@165..170 "Layer"
+        Whitespace@170..171 " "
+        Declarator@171..176
+          Ident@171..176 "layer"
+        Semicolon@176..177 ";"
+      Whitespace@177..180 "\n\n\t"
+      ForStmt@180..340
+        ForKw@180..183 "for"
+        Whitespace@183..184 " "
+        LParen@184..185 "("
+        VarDecl@185..199
+          TypeRef@185..188
+            Ident@185..188 "int"
+          Whitespace@188..189 " "
+          Declarator@189..198
+            Ident@189..194 "index"
+            Whitespace@194..195 " "
+            Eq@195..196 "="
+            Whitespace@196..197 " "
+            Literal@197..198
+              IntNumber@197..198 "0"
+          Semicolon@198..199 ";"
+        Whitespace@199..200 " "
+        BinaryExpr@200..209
+          NameRef@200..205
+            Ident@200..205 "index"
+          Whitespace@205..206 " "
+          Lt@206..207 "<"
+          Whitespace@207..208 " "
+          Literal@208..209
+            IntNumber@208..209 "3"
+        Semicolon@209..210 ";"
+        Whitespace@210..211 " "
+        PostfixExpr@211..218
+          NameRef@211..216
+            Ident@211..216 "index"
+          PlusPlus@216..218 "++"
+        RParen@218..219 ")"
+        Whitespace@219..220 " "
+        Block@220..340
+          LBrace@220..221 "{"
+          Whitespace@221..224 "\n\t\t"
+          IfStmt@224..337
+            IfKw@224..226 "if"
+            Whitespace@226..227 " "
+            LParen@227..228 "("
+            BinaryExpr@228..238
+              NameRef@228..233
+                Ident@228..233 "index"
+              Whitespace@233..234 " "
+              EqEq@234..236 "=="
+              Whitespace@236..237 " "
+              Literal@237..238
+                IntNumber@237..238 "1"
+            RParen@238..239 ")"
+            Whitespace@239..240 " "
+            Block@240..258
+              LBrace@240..241 "{"
+              Whitespace@241..245 "\n\t\t\t"
+              ContinueStmt@245..254
+                ContinueKw@245..253 "continue"
+                Semicolon@253..254 ";"
+              Whitespace@254..257 "\n\t\t"
+              RBrace@257..258 "}"
+            Whitespace@258..259 " "
+            ElseBranch@259..337
+              ElseKw@259..263 "else"
+              Whitespace@263..264 " "
+              IfStmt@264..337
+                IfKw@264..266 "if"
+                Whitespace@266..267 " "
+                LParen@267..268 "("
+                BinaryExpr@268..279
+                  NameRef@268..273
+                    Ident@268..273 "total"
+                  Whitespace@273..274 " "
+                  Gt@274..275 ">"
+                  Whitespace@275..276 " "
+                  Literal@276..279
+                    FloatNumber@276..279 "2.0"
+                RParen@279..280 ")"
+                Whitespace@280..281 " "
+                Block@281..296
+                  LBrace@281..282 "{"
+                  Whitespace@282..286 "\n\t\t\t"
+                  BreakStmt@286..292
+                    BreakKw@286..291 "break"
+                    Semicolon@291..292 ";"
+                  Whitespace@292..295 "\n\t\t"
+                  RBrace@295..296 "}"
+                Whitespace@296..297 " "
+                ElseBranch@297..337
+                  ElseKw@297..301 "else"
+                  Whitespace@301..302 " "
+                  Block@302..337
+                    LBrace@302..303 "{"
+                    Whitespace@303..307 "\n\t\t\t"
+                    ExprStmt@307..333
+                      BinaryExpr@307..332
+                        NameRef@307..312
+                          Ident@307..312 "total"
+                        Whitespace@312..313 " "
+                        PlusEq@313..315 "+="
+                        Whitespace@315..316 " "
+                        FieldExpr@316..332
+                          IndexExpr@316..330
+                            NameRef@316..323
+                              Ident@316..323 "offsets"
+                            LBracket@323..324 "["
+                            NameRef@324..329
+                              Ident@324..329 "index"
+                            RBracket@329..330 "]"
+                          Dot@330..331 "."
+                          Ident@331..332 "x"
+                      Semicolon@332..333 ";"
+                    Whitespace@333..336 "\n\t\t"
+                    RBrace@336..337 "}"
+          Whitespace@337..339 "\n\t"
+          RBrace@339..340 "}"
+      Whitespace@340..343 "\n\n\t"
+      ForStmt@343..365
+        ForKw@343..346 "for"
+        Whitespace@346..347 " "
+        LParen@347..348 "("
+        Semicolon@348..349 ";"
+        Semicolon@349..350 ";"
+        RParen@350..351 ")"
+        Whitespace@351..352 " "
+        Block@352..365
+          LBrace@352..353 "{"
+          Whitespace@353..356 "\n\t\t"
+          BreakStmt@356..362
+            BreakKw@356..361 "break"
+            Semicolon@361..362 ";"
+          Whitespace@362..364 "\n\t"
+          RBrace@364..365 "}"
+      Whitespace@365..368 "\n\n\t"
+      WhileStmt@368..402
+        WhileKw@368..373 "while"
+        Whitespace@373..374 " "
+        LParen@374..375 "("
+        BinaryExpr@375..387
+          NameRef@375..380
+            Ident@375..380 "total"
+          Whitespace@380..381 " "
+          Lt@381..382 "<"
+          Whitespace@382..383 " "
+          Literal@383..387
+            FloatNumber@383..387 "10.0"
+        RParen@387..388 ")"
+        Whitespace@388..389 " "
+        ExprStmt@389..402
+          BinaryExpr@389..401
+            NameRef@389..394
+              Ident@389..394 "total"
+            Whitespace@394..395 " "
+            StarEq@395..397 "*="
+            Whitespace@397..398 " "
+            Literal@398..401
+              FloatNumber@398..401 "2.0"
+          Semicolon@401..402 ";"
+      Whitespace@402..405 "\n\n\t"
+      DoWhileStmt@405..449
+        DoKw@405..407 "do"
+        Whitespace@407..408 " "
+        Block@408..428
+          LBrace@408..409 "{"
+          Whitespace@409..412 "\n\t\t"
+          ExprStmt@412..425
+            BinaryExpr@412..424
+              NameRef@412..417
+                Ident@412..417 "total"
+              Whitespace@417..418 " "
+              MinusEq@418..420 "-="
+              Whitespace@420..421 " "
+              Literal@421..424
+                FloatNumber@421..424 "1.0"
+            Semicolon@424..425 ";"
+          Whitespace@425..427 "\n\t"
+          RBrace@427..428 "}"
+        Whitespace@428..429 " "
+        WhileKw@429..434 "while"
+        Whitespace@434..435 " "
+        LParen@435..436 "("
+        BinaryExpr@436..447
+          NameRef@436..441
+            Ident@436..441 "total"
+          Whitespace@441..442 " "
+          Gt@442..443 ">"
+          Whitespace@443..444 " "
+          Literal@444..447
+            FloatNumber@444..447 "5.0"
+        RParen@447..448 ")"
+        Semicolon@448..449 ";"
+      Whitespace@449..452 "\n\n\t"
+      SwitchStmt@452..551
+        SwitchKw@452..458 "switch"
+        Whitespace@458..459 " "
+        LParen@459..460 "("
+        CallExpr@460..470
+          NameRef@460..463
+            Ident@460..463 "int"
+          ArgList@463..470
+            LParen@463..464 "("
+            NameRef@464..469
+              Ident@464..469 "total"
+            RParen@469..470 ")"
+        RParen@470..471 ")"
+        Whitespace@471..472 " "
+        LBrace@472..473 "{"
+        Whitespace@473..476 "\n\t\t"
+        CaseClause@476..483
+          CaseKw@476..480 "case"
+          Whitespace@480..481 " "
+          Literal@481..482
+            IntNumber@481..482 "0"
+          Colon@482..483 ":"
+        Whitespace@483..486 "\n\t\t"
+        CaseClause@486..525
+          CaseKw@486..490 "case"
+          Whitespace@490..491 " "
+          Literal@491..492
+            IntNumber@491..492 "1"
+          Colon@492..493 ":"
+          Whitespace@493..497 "\n\t\t\t"
+          ExprStmt@497..515
+            BinaryExpr@497..514
+              NameRef@497..502
+                Ident@497..502 "COLOR"
+              Whitespace@502..503 " "
+              Eq@503..504 "="
+              Whitespace@504..505 " "
+              CallExpr@505..514
+                NameRef@505..509
+                  Ident@505..509 "vec4"
+                ArgList@509..514
+                  LParen@509..510 "("
+                  Literal@510..513
+                    FloatNumber@510..513 "1.0"
+                  RParen@513..514 ")"
+            Semicolon@514..515 ";"
+          Whitespace@515..519 "\n\t\t\t"
+          BreakStmt@519..525
+            BreakKw@519..524 "break"
+            Semicolon@524..525 ";"
+        Whitespace@525..528 "\n\t\t"
+        DefaultClause@528..548
+          DefaultKw@528..535 "default"
+          Colon@535..536 ":"
+          Whitespace@536..540 "\n\t\t\t"
+          DiscardStmt@540..548
+            DiscardKw@540..547 "discard"
+            Semicolon@547..548 ";"
+        Whitespace@548..550 "\n\t"
+        RBrace@550..551 "}"
+      Whitespace@551..554 "\n\n\t"
+      IfStmt@554..578
+        IfKw@554..556 "if"
+        Whitespace@556..557 " "
+        LParen@557..558 "("
+        BinaryExpr@558..569
+          NameRef@558..563
+            Ident@558..563 "total"
+          Whitespace@563..564 " "
+          Lt@564..565 "<"
+          Whitespace@565..566 " "
+          Literal@566..569
+            FloatNumber@566..569 "0.0"
+        RParen@569..570 ")"
+        Whitespace@570..571 " "
+        ReturnStmt@571..578
+          ReturnKw@571..577 "return"
+          Semicolon@577..578 ";"
+      Whitespace@578..580 "\n\t"
+      EmptyStmt@580..581
+        Semicolon@580..581 ";"
+      Whitespace@581..582 "\n"
+      RBrace@582..583 "}"
+  Whitespace@583..584 "\n"

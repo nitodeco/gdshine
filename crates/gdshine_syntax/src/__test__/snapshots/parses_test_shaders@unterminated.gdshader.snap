@@ -1,0 +1,40 @@
+---
+source: crates/gdshine_syntax/src/lib.test.rs
+expression: parse(&text).debug_dump()
+input_file: crates/gdshine_syntax/src/__test__/parser/unterminated.gdshader
+---
+Root@0..87
+  ShaderTypeDecl@0..20
+    ShaderTypeKw@0..11 "shader_type"
+    Whitespace@11..12 " "
+    Ident@12..19 "spatial"
+    Semicolon@19..20 ";"
+  Whitespace@20..22 "\n\n"
+  FnDef@22..59
+    TypeRef@22..26
+      Ident@22..26 "void"
+    Whitespace@26..27 " "
+    Ident@27..35 "fragment"
+    ParamList@35..37
+      LParen@35..36 "("
+      RParen@36..37 ")"
+    Whitespace@37..38 " "
+    Block@38..59
+      LBrace@38..39 "{"
+      Whitespace@39..41 "\n\t"
+      VarDecl@41..59
+        TypeRef@41..46
+          Ident@41..46 "float"
+        Whitespace@46..47 " "
+        Declarator@47..58
+          Ident@47..52 "label"
+          Whitespace@52..53 " "
+          Eq@53..54 "="
+          Whitespace@54..55 " "
+          Literal@55..58
+            FloatNumber@55..58 "1.0"
+        Semicolon@58..59 ";"
+  Whitespace@59..60 " "
+  BlockComment@60..87 "/* this comment never ..."
+error 59..59: expected `}`
+error 60..87: unterminated block comment

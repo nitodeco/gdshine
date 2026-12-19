@@ -1,0 +1,176 @@
+---
+source: crates/gdshine_syntax/src/lib.test.rs
+expression: parse(&text).debug_dump()
+input_file: crates/gdshine_syntax/src/__test__/parser/recovery.gdshader
+---
+Root@0..234
+  ShaderTypeDecl@0..19
+    ShaderTypeKw@0..11 "shader_type"
+    Whitespace@11..12 " "
+    Ident@12..19 "spatial"
+  Whitespace@19..21 "\n\n"
+  UniformDecl@21..52
+    UniformKw@21..28 "uniform"
+    Whitespace@28..29 " "
+    TypeRef@29..34
+      Ident@29..34 "float"
+    Whitespace@34..35 " "
+    Ident@35..43 "strength"
+    Whitespace@43..44 " "
+    HintList@44..45
+      Colon@44..45 ":"
+    Whitespace@45..46 " "
+    Eq@46..47 "="
+    Whitespace@47..48 " "
+    Literal@48..51
+      FloatNumber@48..51 "1.0"
+    Semicolon@51..52 ";"
+  Whitespace@52..53 "\n"
+  UniformDecl@53..67
+    UniformKw@53..60 "uniform"
+    Whitespace@60..61 " "
+    TypeRef@61..65
+      Ident@61..65 "vec3"
+    Whitespace@65..66 " "
+    Semicolon@66..67 ";"
+  Whitespace@67..69 "\n\n"
+  FnDef@69..144
+    TypeRef@69..74
+      Ident@69..74 "float"
+    Whitespace@74..75 " "
+    Ident@75..81 "broken"
+    ParamList@81..98
+      LParen@81..82 "("
+      Param@82..89
+        TypeRef@82..87
+          Ident@82..87 "float"
+        Whitespace@87..88 " "
+        Ident@88..89 "a"
+      Whitespace@89..90 " "
+      Param@90..97
+        TypeRef@90..95
+          Ident@90..95 "float"
+        Whitespace@95..96 " "
+        Ident@96..97 "b"
+      RParen@97..98 ")"
+    Whitespace@98..99 " "
+    Block@99..144
+      LBrace@99..100 "{"
+      Whitespace@100..102 "\n\t"
+      VarDecl@102..117
+        TypeRef@102..107
+          Ident@102..107 "float"
+        Whitespace@107..108 " "
+        Declarator@108..115
+          Ident@108..109 "c"
+          Whitespace@109..110 " "
+          Eq@110..111 "="
+          Whitespace@111..112 " "
+          BinaryExpr@112..115
+            NameRef@112..113
+              Ident@112..113 "a"
+            Whitespace@113..114 " "
+            Plus@114..115 "+"
+        Whitespace@115..116 " "
+        Semicolon@116..117 ";"
+      Whitespace@117..119 "\n\t"
+      ExprStmt@119..132
+        BinaryExpr@119..131
+          NameRef@119..120
+            Ident@119..120 "b"
+          Whitespace@120..121 " "
+          Eq@121..122 "="
+          Whitespace@122..123 " "
+          ParenExpr@123..131
+            LParen@123..124 "("
+            BinaryExpr@124..131
+              NameRef@124..125
+                Ident@124..125 "a"
+              Whitespace@125..126 " "
+              Star@126..127 "*"
+              Whitespace@127..128 " "
+              Literal@128..131
+                FloatNumber@128..131 "2.0"
+        Semicolon@131..132 ";"
+      Whitespace@132..134 "\n\t"
+      ReturnStmt@134..142
+        ReturnKw@134..140 "return"
+        Whitespace@140..141 " "
+        NameRef@141..142
+          Ident@141..142 "c"
+      Whitespace@142..143 "\n"
+      RBrace@143..144 "}"
+  Whitespace@144..146 "\n\n"
+  FnDef@146..192
+    TypeRef@146..150
+      Ident@146..150 "void"
+    Whitespace@150..151 " "
+    Ident@151..159 "fragment"
+    ParamList@159..161
+      LParen@159..160 "("
+      RParen@160..161 ")"
+    Whitespace@161..162 " "
+    Block@162..192
+      LBrace@162..163 "{"
+      Whitespace@163..165 "\n\t"
+      ExprStmt@165..183
+        BinaryExpr@165..183
+          NameRef@165..171
+            Ident@165..171 "ALBEDO"
+          Whitespace@171..172 " "
+          Eq@172..173 "="
+          Whitespace@173..174 " "
+          CallExpr@174..183
+            NameRef@174..178
+              Ident@174..178 "vec3"
+            ArgList@178..183
+              LParen@178..179 "("
+              Literal@179..182
+                FloatNumber@179..182 "1.0"
+              RParen@182..183 ")"
+      Whitespace@183..184 " "
+      Error@184..185
+        ErrorToken@184..185 "@"
+      Whitespace@185..186 " "
+      ExprStmt@186..190
+        Literal@186..189
+          FloatNumber@186..189 "2.0"
+        Semicolon@189..190 ";"
+      Whitespace@190..191 "\n"
+      RBrace@191..192 "}"
+  Whitespace@192..194 "\n\n"
+  FnDef@194..233
+    TypeRef@194..198
+      Ident@194..198 "void"
+    Whitespace@198..199 " "
+    Ident@199..211 "still_parsed"
+    ParamList@211..213
+      LParen@211..212 "("
+      RParen@212..213 ")"
+    Whitespace@213..214 " "
+    Block@214..233
+      LBrace@214..215 "{"
+      Whitespace@215..217 "\n\t"
+      VarDecl@217..231
+        TypeRef@217..222
+          Ident@217..222 "float"
+        Whitespace@222..223 " "
+        Declarator@223..230
+          Ident@223..224 "x"
+          Whitespace@224..225 " "
+          Eq@225..226 "="
+          Whitespace@226..227 " "
+          Literal@227..230
+            FloatNumber@227..230 "1.0"
+        Semicolon@230..231 ";"
+      Whitespace@231..232 "\n"
+      RBrace@232..233 "}"
+  Whitespace@233..234 "\n"
+error 19..19: expected `;`
+error 46..47: expected a hint
+error 65..65: expected an identifier
+error 89..89: expected `,`
+error 116..117: expected an expression
+error 131..131: expected `)`
+error 142..142: expected `;`
+error 184..185: unexpected character `@`

@@ -7,6 +7,12 @@ gdshine checks and formats Godot shader files (`.gdshader`, `.gdshaderinc`) from
 > [!NOTE]
 > gdshine is in early development. Expect new rules and changes to the formatting style.
 
+## Installation
+
+```bash
+cargo install --locked --git https://github.com/nitodeco/gdshine gdshine
+```
+
 ## Usage
 
 ```bash

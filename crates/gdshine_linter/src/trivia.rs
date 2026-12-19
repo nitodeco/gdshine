@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, TextSize};
+use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode, TextSize};
 use rowan::{GreenNodeData, Language};
 
 use crate::{Diagnostic, Rule};
@@ -12,8 +12,10 @@ const SUPPRESSION_PREFIX: &str = "gdshine-ignore";
 
 /// A `// gdshine-ignore` comment.
 struct Suppression {
-	/// The zero-based line it applies to.
-	line: usize,
+	/// Where the comment starts.
+	offset: TextSize,
+	/// Whether the comment is on a line of its own, so it applies to the next line rather than its own.
+	is_own_line: bool,
 	rules: SuppressedRules,
 }
 
@@ -28,76 +30,100 @@ pub(crate) struct Trivia {
 	pub(crate) directive_words: HashSet<String>,
 	/// Whether the shader includes another file.
 	pub(crate) has_include: bool,
-	/// The offset each line starts at.
-	line_starts: Vec<TextSize>,
 	suppressions: Vec<Suppression>,
+}
+
+/// The raw kinds the scan looks for, converted once.
+struct RawKinds {
+	whitespace: rowan::SyntaxKind,
+	line_comment: rowan::SyntaxKind,
+	preprocessor_directive: rowan::SyntaxKind,
+}
+
+impl RawKinds {
+	fn new() -> Self {
+		Self {
+			whitespace: GodotShaderLanguage::kind_to_raw(SyntaxKind::Whitespace),
+			line_comment: GodotShaderLanguage::kind_to_raw(SyntaxKind::LineComment),
+			preprocessor_directive: GodotShaderLanguage::kind_to_raw(SyntaxKind::PreprocessorDirective),
+		}
+	}
+}
+
+/// Where the scan is in the text.
+struct Cursor {
+	offset: TextSize,
+	is_at_line_start: bool,
 }
 
 impl Trivia {
 	pub(crate) fn scan(root: &GreenNodeData) -> Self {
-		let mut trivia = Trivia {
-			line_starts: vec![TextSize::new(0)],
-			..Trivia::default()
+		let mut trivia = Trivia::default();
+		let mut cursor = Cursor {
+			offset: TextSize::new(0),
+			is_at_line_start: true,
 		};
-		let mut offset = TextSize::new(0);
-		let mut is_at_line_start = true;
-		trivia.visit(root, &mut offset, &mut is_at_line_start);
+		trivia.visit(root, &RawKinds::new(), &mut cursor);
 		trivia
 	}
 
-	fn visit(&mut self, node: &GreenNodeData, offset: &mut TextSize, is_at_line_start: &mut bool) {
+	fn visit(&mut self, node: &GreenNodeData, raw_kinds: &RawKinds, cursor: &mut Cursor) {
 		for child in node.children() {
 			let token = match child {
 				rowan::NodeOrToken::Node(child_node) => {
-					self.visit(child_node, offset, is_at_line_start);
+					self.visit(child_node, raw_kinds, cursor);
 					continue;
 				}
 				rowan::NodeOrToken::Token(token) => token,
 			};
-			let kind = GodotShaderLanguage::kind_from_raw(token.kind());
+			let kind = token.kind();
 			let text = token.text();
 
-			match kind {
-				SyntaxKind::PreprocessorDirective => {
-					self.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
-					self.directive_words.extend(words(text).map(str::to_owned));
-				}
-				SyntaxKind::LineComment => {
-					if let Some(rules) = parse_suppression(text) {
-						let comment_line = self.line_starts.len() - 1;
-						let line = if *is_at_line_start {
-							comment_line + 1
-						} else {
-							comment_line
-						};
-						self.suppressions.push(Suppression { line, rules });
-					}
-				}
-				_ => {}
+			if kind == raw_kinds.preprocessor_directive {
+				self.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
+				self.directive_words.extend(words(text).map(str::to_owned));
+			} else if kind == raw_kinds.line_comment
+				&& let Some(rules) = parse_suppression(text)
+			{
+				self.suppressions.push(Suppression {
+					offset: cursor.offset,
+					is_own_line: cursor.is_at_line_start,
+					rules,
+				});
 			}
 
-			let line_break_offsets = text
-				.match_indices('\n')
-				.map(|(index, _)| *offset + text_size(index + 1));
-			self.line_starts.extend(line_break_offsets);
-			*is_at_line_start = kind == SyntaxKind::Whitespace && (*is_at_line_start || text.contains('\n'));
-			*offset += token.text_len();
+			cursor.is_at_line_start = kind == raw_kinds.whitespace && (cursor.is_at_line_start || text.contains('\n'));
+			cursor.offset += token.text_len();
 		}
 	}
 
-	pub(crate) fn is_suppressed(&self, diagnostic: &Diagnostic) -> bool {
-		let line = self
-			.line_starts
-			.partition_point(|start| *start <= diagnostic.range.start())
-			.saturating_sub(1);
+	/// Removes the diagnostics that `// gdshine-ignore` comments suppress.
+	pub(crate) fn remove_suppressed(&self, root: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
+		if self.suppressions.is_empty() || diagnostics.is_empty() {
+			return;
+		}
 
-		self.suppressions.iter().any(|suppression| {
-			suppression.line == line
-				&& match &suppression.rules {
-					SuppressedRules::All => true,
-					SuppressedRules::Only(rules) => rules.contains(&diagnostic.rule),
-				}
-		})
+		let text = root.text().to_string();
+		let line_of = |offset: TextSize| text[..usize::from(offset)].matches('\n').count();
+		let suppressed_lines: Vec<(usize, &SuppressedRules)> = self
+			.suppressions
+			.iter()
+			.map(|suppression| {
+				let line = line_of(suppression.offset) + usize::from(suppression.is_own_line);
+				(line, &suppression.rules)
+			})
+			.collect();
+
+		diagnostics.retain(|diagnostic| {
+			let line = line_of(diagnostic.range.start());
+			!suppressed_lines.iter().any(|(suppressed_line, rules)| {
+				*suppressed_line == line
+					&& match rules {
+						SuppressedRules::All => true,
+						SuppressedRules::Only(rules) => rules.contains(&diagnostic.rule),
+					}
+			})
+		});
 	}
 }
 
@@ -123,8 +149,4 @@ fn parse_suppression(comment: &str) -> Option<SuppressedRules> {
 fn words(text: &str) -> impl Iterator<Item = &str> {
 	text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
 		.filter(|word| !word.is_empty())
-}
-
-fn text_size(length: usize) -> TextSize {
-	TextSize::try_from(length).expect("shader files are smaller than 4 GiB")
 }

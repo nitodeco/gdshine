@@ -21,34 +21,29 @@ pub(crate) struct UnusedGlobals {
 
 impl UnusedGlobals {
 	pub(crate) fn visit(&mut self, node: &SyntaxNode) {
-		let is_top_level = node.parent().is_some_and(|parent| parent.kind() == SyntaxKind::Root);
-		let maybe_rule = match node.kind() {
+		let rule = match node.kind() {
 			SyntaxKind::ShaderTypeDecl => {
 				self.has_shader_type = true;
-				None
+				return;
 			}
 			SyntaxKind::NameRef | SyntaxKind::TypeRef => {
 				self.used_names.extend(node.first_token());
-				None
+				return;
 			}
-			SyntaxKind::UniformDecl => Some(Rule::UnusedUniform),
-			SyntaxKind::VaryingDecl => Some(Rule::UnusedVarying),
-			SyntaxKind::FnDef => Some(Rule::UnusedFunction),
-			SyntaxKind::StructDef => Some(Rule::UnusedStruct),
-			SyntaxKind::Declarator
-				if node
-					.parent()
-					.is_some_and(|declaration| is_top_level_variable(&declaration)) =>
-			{
-				Some(Rule::UnusedConstant)
-			}
-			_ => None,
+			SyntaxKind::UniformDecl => Rule::UnusedUniform,
+			SyntaxKind::VaryingDecl => Rule::UnusedVarying,
+			SyntaxKind::FnDef => Rule::UnusedFunction,
+			SyntaxKind::StructDef => Rule::UnusedStruct,
+			SyntaxKind::Declarator => Rule::UnusedConstant,
+			_ => return,
 		};
 
-		let is_declaration = is_top_level || node.kind() == SyntaxKind::Declarator;
-		if let Some(rule) = maybe_rule.filter(|_| is_declaration)
-			&& let Some(name) = first_ident(node)
-		{
+		let is_declaration = match node.parent() {
+			Some(declaration) if node.kind() == SyntaxKind::Declarator => is_top_level_variable(&declaration),
+			Some(parent) => parent.kind() == SyntaxKind::Root,
+			None => false,
+		};
+		if is_declaration && let Some(name) = first_ident(node) {
 			self.declarations.push((rule, name));
 		}
 	}

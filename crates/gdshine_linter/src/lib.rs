@@ -113,7 +113,7 @@ pub fn lint(root: &SyntaxNode) -> Vec<Diagnostic> {
 	unused_variables.finish(&trivia.directive_words, &mut diagnostics);
 	unused_globals.finish(&trivia, &mut diagnostics);
 
-	diagnostics.retain(|diagnostic| !trivia.is_suppressed(diagnostic));
+	trivia.remove_suppressed(root, &mut diagnostics);
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
 	diagnostics
 }

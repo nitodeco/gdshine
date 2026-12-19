@@ -68,7 +68,7 @@ The built-in variables, functions, render modes and hints come from Godot 4.8's 
 | `unused-variable` | Local variables that are never used; names starting with `_` are allowed |
 | `naming-convention` | Names that break Godot's [shaders style guide](https://docs.godotengine.org/en/stable/tutorials/shaders/shaders_style_guide.html#naming-conventions): snake_case for functions, variables, uniforms and varyings, CONSTANT_CASE for constants and `#define` names |
 | `declaration-order` | Top-level declarations out of the style guide's [code order](https://docs.godotengine.org/en/stable/tutorials/shaders/shaders_style_guide.html#code-order): `shader_type`, render modes, uniforms, constants, varyings, functions, then `vertex()`, `fragment()` and `light()` |
-| `unused-uniform`, `unused-varying`, `unused-constant`, `unused-function`, `unused-struct` | Declarations that are never used, in shaders with a `shader_type` and no `#include` |
+| `unused-uniform`, `unused-varying`, `unused-constant`, `unused-function`, `unused-struct` | Declarations that are never used, in shaders with a `shader_type` whose includes can all be read |
 
 Lint rules and compile checks only run on shaders without syntax errors. To silence a rule for one line, put a comment above it or at its end:
 

@@ -1,5 +1,7 @@
 //! Runs Godot's compile-time checks on a shader, after preprocessing it.
 
+use std::collections::HashSet;
+
 use gdshine_semantic::analysis::{self, Check, Options};
 use gdshine_semantic::preprocessor::{IncludeResolver, Preprocessed, SourceLocation, preprocess};
 use gdshine_syntax::{SyntaxNode, TextRange, TextSize};
@@ -51,6 +53,28 @@ fn place(preprocessed: &Preprocessed, location: &SourceLocation, message: String
 	(range, format!("in {}:{line}: {message}", file.name))
 }
 
+/// What [`analyze`] found.
+pub(crate) struct Analysis {
+	pub(crate) diagnostics: Vec<Diagnostic>,
+	/// Every word in the files the shader includes, when they could all be read.
+	pub(crate) maybe_included_words: Option<HashSet<String>>,
+}
+
+fn included_words(preprocessed: &Preprocessed) -> HashSet<String> {
+	preprocessed
+		.files
+		.iter()
+		.skip(1)
+		.flat_map(|file| {
+			file.text
+				.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+				.filter(|word| !word.is_empty())
+				.map(str::to_owned)
+				.collect::<Vec<_>>()
+		})
+		.collect()
+}
+
 /// Preprocesses a shader, following its includes with `resolver`, and runs Godot's compile-time checks on the result.
 /// `root` is the parsed `source`, reused when preprocessing changes nothing. `name` identifies the shader to the
 /// resolver, and `is_include` tells whether it is an include file.
@@ -61,7 +85,7 @@ pub(crate) fn analyze(
 	source: &str,
 	resolver: &dyn IncludeResolver,
 	is_include: bool,
-) -> Vec<Diagnostic> {
+) -> Analysis {
 	let preprocessed = preprocess(name, source, resolver);
 	let mut diagnostics: Vec<Diagnostic> = preprocessed
 		.errors
@@ -75,7 +99,10 @@ pub(crate) fn analyze(
 	} else {
 		reparsed = gdshine_syntax::parse(&preprocessed.text);
 		if !reparsed.errors().is_empty() {
-			return diagnostics;
+			return Analysis {
+				diagnostics,
+				maybe_included_words: None,
+			};
 		}
 		reparsed.syntax()
 	};
@@ -93,5 +120,9 @@ pub(crate) fn analyze(
 
 	diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start(), diagnostic.rule));
 	diagnostics.dedup();
-	diagnostics
+	let maybe_included_words = preprocessed.errors.is_empty().then(|| included_words(&preprocessed));
+	Analysis {
+		diagnostics,
+		maybe_included_words,
+	}
 }

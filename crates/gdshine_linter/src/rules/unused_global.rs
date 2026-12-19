@@ -10,8 +10,9 @@ const ENTRY_POINTS: &[&str] = &["vertex", "fragment", "light", "start", "process
 
 /// Uniforms, varyings, constants, functions and structs that a shader declares but never uses, as Godot warns about.
 ///
-/// Only standalone shaders are checked: files with a `shader_type` and no `#include`. Declarations in include files
-/// are meant for the shaders that include them, and an included file may use what the shader declares.
+/// Only shaders with a `shader_type` are checked: declarations in include files are meant for the shaders that include
+/// them. A shader with `#include` is checked only when every included file could be read, and any word in those files
+/// counts as a use.
 #[derive(Default)]
 pub(crate) struct UnusedGlobals {
 	has_shader_type: bool,
@@ -48,8 +49,14 @@ impl UnusedGlobals {
 		}
 	}
 
-	pub(crate) fn finish(&self, trivia: &Trivia, diagnostics: &mut Vec<Diagnostic>) {
-		if !self.has_shader_type || trivia.has_include {
+	pub(crate) fn finish(
+		&self,
+		trivia: &Trivia,
+		maybe_included_words: Option<&HashSet<String>>,
+		diagnostics: &mut Vec<Diagnostic>,
+	) {
+		let is_checkable = !trivia.has_include || maybe_included_words.is_some();
+		if !self.has_shader_type || !is_checkable {
 			return;
 		}
 
@@ -58,6 +65,7 @@ impl UnusedGlobals {
 			let name_text = name.text();
 			let is_used = used_names.contains(name_text)
 				|| trivia.directive_words.contains(name_text)
+				|| maybe_included_words.is_some_and(|words| words.contains(name_text))
 				|| (*rule == Rule::UnusedFunction && ENTRY_POINTS.contains(&name_text));
 			if is_used {
 				continue;

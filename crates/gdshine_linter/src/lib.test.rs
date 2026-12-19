@@ -79,3 +79,34 @@ fn fixes_test_shaders() {
 		});
 	});
 }
+
+/// Resolves every include to one fixed file.
+struct OneInclude(&'static str);
+
+impl super::IncludeResolver for OneInclude {
+	fn resolve(&self, _from_file: &str, include: &str) -> Option<(String, String)> {
+		(include == "common.gdshaderinc").then(|| (include.to_owned(), self.0.to_owned()))
+	}
+}
+
+fn checked_rules(text: &str, resolver: &dyn super::IncludeResolver) -> Vec<Rule> {
+	let source = super::Source {
+		name: "shader.gdshader",
+		text,
+		resolver,
+		is_include: false,
+	};
+	super::check(&parse(text).syntax(), &source)
+		.into_iter()
+		.map(|diagnostic| diagnostic.rule)
+		.collect()
+}
+
+#[test]
+fn checks_unused_globals_through_includes() {
+	let text = "shader_type spatial;\n\nuniform float used_by_include;\nuniform float unused;\n\n#include \"common.gdshaderinc\"\n\nvoid fragment() {\n\tALBEDO = vec3(brightness());\n}\n";
+	let include = "float brightness() {\n\treturn used_by_include;\n}\n";
+
+	assert_eq!(checked_rules(text, &OneInclude(include)), [Rule::UnusedUniform]);
+	assert_eq!(checked_rules(text, &super::NoIncludes), [Rule::PreprocessorError]);
+}

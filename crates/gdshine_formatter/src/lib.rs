@@ -2,7 +2,7 @@
 
 mod printer;
 
-use gdshine_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
+use gdshine_syntax::{SyntaxError, SyntaxKind, Tokenized, parse, tokenize};
 
 /// Why a shader could not be formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,26 +26,25 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 
 	let formatted = printer::print(&parsed.syntax());
 
-	let reparsed = parse(&formatted);
-	let has_same_meaning = reparsed.errors().is_empty() && has_same_tokens(&parsed.syntax(), &reparsed.syntax());
-	if !has_same_meaning {
+	if !has_same_tokens(text, &formatted) {
 		return Err(FormatError::ChangedMeaning);
 	}
 
 	Ok(formatted)
 }
 
-/// Whether two trees have the same significant tokens, comparing the original as the printer writes it.
-fn has_same_tokens(original: &SyntaxNode, formatted: &SyntaxNode) -> bool {
+/// Whether the formatted text has the same significant tokens as the original, as the printer writes them.
+/// The parser only looks at significant tokens, so equal tokens mean an equal parse.
+fn has_same_tokens(original: &str, formatted: &str) -> bool {
 	let mut original_tokens = significant_tokens(original);
 	let mut formatted_tokens = significant_tokens(formatted);
 
 	loop {
 		match (original_tokens.next(), formatted_tokens.next()) {
 			(None, None) => return true,
-			(Some(original_token), Some(formatted_token)) => {
-				let is_same = original_token.kind() == formatted_token.kind()
-					&& printer::token_text(original_token.kind(), original_token.text()) == formatted_token.text();
+			(Some((original_kind, original_text)), Some((formatted_kind, formatted_text))) => {
+				let is_same = original_kind == formatted_kind
+					&& printer::token_text(original_kind, original_text) == formatted_text;
 				if !is_same {
 					return false;
 				}
@@ -55,10 +54,19 @@ fn has_same_tokens(original: &SyntaxNode, formatted: &SyntaxNode) -> bool {
 	}
 }
 
-fn significant_tokens(root: &SyntaxNode) -> impl Iterator<Item = gdshine_syntax::SyntaxToken> {
-	root.descendants_with_tokens()
-		.filter_map(rowan::NodeOrToken::into_token)
-		.filter(|token| !token.kind().is_trivia())
+fn significant_tokens(text: &str) -> impl Iterator<Item = (SyntaxKind, &str)> {
+	let Tokenized { tokens, errors } = tokenize(text);
+	let is_valid = errors.is_empty();
+
+	tokens
+		.into_iter()
+		.scan(0_usize, move |offset, token| {
+			let start = *offset;
+			*offset += usize::from(token.len);
+			Some((token.kind, &text[start..*offset]))
+		})
+		.filter(|(kind, _)| !kind.is_trivia())
+		.chain((!is_valid).then_some((SyntaxKind::ErrorToken, "")))
 }
 
 pub(crate) fn is_statement(kind: SyntaxKind) -> bool {

@@ -6,8 +6,8 @@
 
 use std::borrow::Cow;
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
-use rowan::WalkEvent;
+use gdshine_syntax::{GodotShaderLanguage, SyntaxKind, SyntaxNode};
+use rowan::{GreenNodeData, Language, NodeOrToken};
 
 use crate::is_statement;
 
@@ -20,17 +20,7 @@ pub(crate) fn print(root: &SyntaxNode) -> String {
 		..Printer::default()
 	};
 
-	for event in root.preorder_with_tokens() {
-		match event {
-			WalkEvent::Enter(rowan::NodeOrToken::Node(node)) => printer.enter(node.kind()),
-			WalkEvent::Leave(rowan::NodeOrToken::Node(_)) => {
-				printer.frames.pop();
-			}
-			WalkEvent::Enter(rowan::NodeOrToken::Token(token)) => printer.token(&token),
-			WalkEvent::Leave(rowan::NodeOrToken::Token(_)) => {}
-		}
-	}
-
+	printer.node(root.green());
 	printer.flush_trivia(None);
 	if !printer.output.is_empty() {
 		printer.output.push('\n');
@@ -94,8 +84,9 @@ enum LineRole {
 }
 
 /// A comment or directive waiting for the next significant token.
-struct PendingTrivia {
-	token: SyntaxToken,
+struct PendingTrivia<'a> {
+	kind: SyntaxKind,
+	text: &'a str,
 	line_breaks_before: usize,
 }
 
@@ -109,10 +100,10 @@ struct PreviousToken {
 /// The printer's state is a handful of independent facts about what was printed last.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
-struct Printer {
+struct Printer<'a> {
 	output: String,
 	frames: Vec<Frame>,
-	pending_trivia: Vec<PendingTrivia>,
+	pending_trivia: Vec<PendingTrivia<'a>>,
 	/// Line breaks in the input since the last token, comment or directive.
 	source_line_breaks: usize,
 	/// Whether the input had a line break anywhere between the previous significant token and the current one.
@@ -166,7 +157,22 @@ fn is_body(kind: SyntaxKind, parent_kind: SyntaxKind, previous_sibling: Option<S
 	}
 }
 
-impl Printer {
+fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind {
+	GodotShaderLanguage::kind_from_raw(raw)
+}
+
+impl<'a> Printer<'a> {
+	fn node(&mut self, node: &'a GreenNodeData) {
+		self.enter(kind_from_raw(node.kind()));
+		for child in node.children() {
+			match child {
+				NodeOrToken::Node(child_node) => self.node(child_node),
+				NodeOrToken::Token(token) => self.token(kind_from_raw(token.kind()), token.text()),
+			}
+		}
+		self.frames.pop();
+	}
+
 	fn enter(&mut self, kind: SyntaxKind) {
 		let frame = match self.frames.last_mut() {
 			Some(parent) => {
@@ -190,21 +196,22 @@ impl Printer {
 		self.frames.push(frame);
 	}
 
-	fn token(&mut self, token: &SyntaxToken) {
-		match token.kind() {
+	fn token(&mut self, kind: SyntaxKind, text: &'a str) {
+		match kind {
 			SyntaxKind::Whitespace => {
-				let line_breaks = token.text().bytes().filter(|&byte| byte == b'\n').count();
+				let line_breaks = text.bytes().filter(|&byte| byte == b'\n').count();
 				self.source_line_breaks += line_breaks;
 				self.has_line_break_since_token |= line_breaks > 0;
 			}
 			SyntaxKind::LineComment | SyntaxKind::BlockComment | SyntaxKind::PreprocessorDirective => {
 				self.pending_trivia.push(PendingTrivia {
-					token: token.clone(),
+					kind,
+					text,
 					line_breaks_before: self.source_line_breaks,
 				});
 				self.source_line_breaks = 0;
 			}
-			_ => self.significant(token),
+			_ => self.significant(kind, text),
 		}
 	}
 
@@ -284,8 +291,7 @@ impl Printer {
 		})
 	}
 
-	fn significant(&mut self, token: &SyntaxToken) {
-		let kind = token.kind();
+	fn significant(&mut self, kind: SyntaxKind, text: &str) {
 		let maybe_line_start = self.line_start(kind);
 		self.flush_trivia(maybe_line_start);
 
@@ -312,7 +318,7 @@ impl Printer {
 			self.output.push(' ');
 		}
 
-		self.output.push_str(&token_text(kind, token.text()));
+		self.output.push_str(&token_text(kind, text));
 
 		self.is_after_opening_brace = kind == SyntaxKind::LBrace && is_braced_container(parent_kind);
 		if kind == SyntaxKind::RBrace && self.closes_top_level_function() {
@@ -380,16 +386,16 @@ impl Printer {
 		let line_breaks_after = self.source_line_breaks;
 		for pending in std::mem::take(&mut self.pending_trivia) {
 			self.source_line_breaks = pending.line_breaks_before;
-			if pending.token.kind() == SyntaxKind::PreprocessorDirective {
-				self.directive(&pending.token);
+			if pending.kind == SyntaxKind::PreprocessorDirective {
+				self.directive(pending.text);
 			} else {
-				self.comment(&pending.token, next_line_start);
+				self.comment(pending.kind, pending.text, next_line_start);
 			}
 		}
 		self.source_line_breaks = line_breaks_after;
 	}
 
-	fn comment(&mut self, comment: &SyntaxToken, next_line_start: Option<LineStart>) {
+	fn comment(&mut self, kind: SyntaxKind, text: &str, next_line_start: Option<LineStart>) {
 		let is_own_line = self.source_line_breaks > 0 || self.output.is_empty();
 
 		if is_own_line {
@@ -416,20 +422,20 @@ impl Printer {
 			if indent == 0 {
 				self.is_after_function = false;
 			}
-			push_reindented_comment(&mut self.output, comment.text(), indent);
+			push_reindented_comment(&mut self.output, text, indent);
 		} else {
 			self.output.push(' ');
-			self.output.push_str(comment.text().trim_end());
+			self.output.push_str(text.trim_end());
 		}
 
-		self.must_break = comment.kind() == SyntaxKind::LineComment;
+		self.must_break = kind == SyntaxKind::LineComment;
 		self.is_after_opening_brace = false;
 		self.previous_was_comment = true;
 		self.source_line_breaks = 0;
 	}
 
-	fn directive(&mut self, directive: &SyntaxToken) {
-		let text = directive.text().trim_end();
+	fn directive(&mut self, directive: &str) {
+		let text = directive.trim_end();
 		let name = text.trim_start_matches('#').trim_start();
 		let opens_condition = name.starts_with("if") || name.starts_with("el");
 		let continues_condition = name.starts_with("el") || name.starts_with("endif");

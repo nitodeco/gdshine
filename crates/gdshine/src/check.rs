@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -5,11 +6,11 @@ use std::process::ExitCode;
 use clap::Args;
 use gdshine_linter::{Diagnostic, IncludeResolver, Rule, Source};
 use gdshine_syntax::SyntaxError;
-use rayon::prelude::*;
 
 use crate::diagnostics::{OutputFormat, Problem, plural, render, render_file_error};
-use crate::includes::{self, FileIncludes};
-use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
+use crate::files::{self, Outcomes, ShaderFile};
+use crate::includes::{self, CachedIncludes, FileIncludes};
+use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE};
 
 #[derive(Args)]
 pub struct CheckArgs {
@@ -29,20 +30,26 @@ pub struct CheckArgs {
 /// only an unused variable's initializer used.
 const MAX_FIX_ROUNDS: usize = 8;
 
-enum CheckOutcome {
-	Checked {
-		source: String,
-		syntax_errors: Vec<SyntaxError>,
-		diagnostics: Vec<Diagnostic>,
-		fixed_count: usize,
-	},
-	Unreadable(std::io::Error),
-	Unwritable(std::io::Error),
+/// What checking one file found, ready to print.
+#[derive(Default)]
+struct FileReport {
+	output: String,
+	problem_count: usize,
+	fixed_count: usize,
+}
+
+/// How to check the files of one run.
+struct CheckContext<'a> {
+	enabled_rules: &'a [Rule],
+	output_format: OutputFormat,
+	is_fixing: bool,
+	resolver: &'a (dyn IncludeResolver + Sync),
 }
 
 /// Parses a shader and, if it has no syntax errors, checks it with the enabled rules.
 pub fn check_text(
-	path: &Path,
+	name: &str,
+	is_include: bool,
 	source: &str,
 	enabled_rules: &[Rule],
 	resolver: &dyn IncludeResolver,
@@ -53,12 +60,11 @@ pub fn check_text(
 		return (syntax_errors, Vec::new());
 	}
 
-	let name = includes::shader_name(path);
 	let shader = Source {
-		name: &name,
+		name,
 		text: source,
 		resolver,
-		is_include: includes::is_include(path),
+		is_include,
 	};
 	let diagnostics = gdshine_linter::check(&parsed.syntax(), &shader)
 		.into_iter()
@@ -68,11 +74,17 @@ pub fn check_text(
 }
 
 /// Applies safe fixes and checks again until none are left. Returns the fixed text and how many problems were fixed.
-pub fn fix_text(path: &Path, source: &str, enabled_rules: &[Rule], resolver: &dyn IncludeResolver) -> (String, usize) {
+pub fn fix_text(
+	name: &str,
+	is_include: bool,
+	source: &str,
+	enabled_rules: &[Rule],
+	resolver: &dyn IncludeResolver,
+) -> (String, usize) {
 	let mut text = source.to_owned();
 	let mut fixed_count = 0;
 	for _ in 0..MAX_FIX_ROUNDS {
-		let (_, diagnostics) = check_text(path, &text, enabled_rules, resolver);
+		let (_, diagnostics) = check_text(name, is_include, &text, enabled_rules, resolver);
 		let Some(fixed) = gdshine_linter::apply_fixes(&text, &diagnostics) else {
 			break;
 		};
@@ -86,32 +98,46 @@ pub fn fix_text(path: &Path, source: &str, enabled_rules: &[Rule], resolver: &dy
 	(text, fixed_count)
 }
 
-fn check_source(path: &Path, source: String, enabled_rules: &[Rule]) -> CheckOutcome {
-	let (syntax_errors, diagnostics) = check_text(path, &source, enabled_rules, &FileIncludes);
-	CheckOutcome::Checked {
-		source,
-		syntax_errors,
-		diagnostics,
+fn file_error(context: &CheckContext, path: &Path, message: &str) -> FileReport {
+	FileReport {
+		output: render_file_error(context.output_format, path, message),
+		problem_count: 1,
 		fixed_count: 0,
 	}
 }
 
-/// Checks a shader after applying safe fixes, and writes it back if it changed.
-fn fix_source(path: &Path, original: &str, enabled_rules: &[Rule]) -> CheckOutcome {
-	let (fixed, fixed_count) = fix_text(path, original, enabled_rules, &FileIncludes);
-	if fixed == original {
-		return check_source(path, fixed, enabled_rules);
-	}
+/// Checks one file, after applying safe fixes and writing them back if asked to.
+fn check_file(context: &CheckContext, file: &ShaderFile) -> FileReport {
+	let path = file.path.as_path();
+	let original = match fs::read_to_string(path) {
+		Ok(original) => original,
+		Err(error) => return file_error(context, path, &format!("could not read {}: {error}", path.display())),
+	};
+	let name = file.canonical_path.to_string_lossy();
+	let is_include = includes::is_include(path);
 
-	if let Err(error) = fs::write(path, &fixed) {
-		return CheckOutcome::Unwritable(error);
-	}
+	let (source, fixed_count) = if context.is_fixing {
+		let (fixed, fixed_count) = fix_text(&name, is_include, &original, context.enabled_rules, context.resolver);
+		if fixed == original {
+			(original, 0)
+		} else if let Err(error) = fs::write(path, &fixed) {
+			return file_error(context, path, &format!("could not write {}: {error}", path.display()));
+		} else {
+			(fixed, fixed_count)
+		}
+	} else {
+		(original, 0)
+	};
 
-	let (syntax_errors, diagnostics) = check_text(path, &fixed, enabled_rules, &FileIncludes);
-	CheckOutcome::Checked {
-		source: fixed,
-		syntax_errors,
-		diagnostics,
+	let (syntax_errors, diagnostics) = check_text(&name, is_include, &source, context.enabled_rules, context.resolver);
+	let problems = syntax_errors
+		.iter()
+		.map(Problem::from)
+		.chain(diagnostics.iter().map(Problem::from));
+
+	FileReport {
+		output: render(context.output_format, path, &source, problems),
+		problem_count: syntax_errors.len() + diagnostics.len(),
 		fixed_count,
 	}
 }
@@ -125,83 +151,56 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 		}
 	};
 	let enabled_rules = workspace.config.enabled_rules();
+	// Fixing changes files that others include, so nothing read can be kept.
+	let cached_includes = CachedIncludes::default();
+	let context = CheckContext {
+		enabled_rules: &enabled_rules,
+		output_format: arguments.output_format,
+		is_fixing: arguments.fix,
+		resolver: if arguments.fix { &FileIncludes } else { &cached_includes },
+	};
 
-	let outcomes: Vec<(PathBuf, CheckOutcome)> = workspace
-		.files
-		.into_par_iter()
-		.map(|path| {
-			let outcome = match fs::read_to_string(&path) {
-				Ok(source) if arguments.fix => fix_source(&path, &source, &enabled_rules),
-				Ok(source) => check_source(&path, source, &enabled_rules),
-				Err(error) => CheckOutcome::Unreadable(error),
-			};
-			(path, outcome)
-		})
-		.collect();
+	let Outcomes { results, errors } = workspace.map_files(|file| check_file(&context, file));
 
-	let mut problem_count = 0_usize;
-	let mut failing_file_count = 0_usize;
-	for (path, outcome) in &outcomes {
-		match outcome {
-			CheckOutcome::Checked {
-				syntax_errors,
-				diagnostics,
-				..
-			} if syntax_errors.is_empty() && diagnostics.is_empty() => {}
-			CheckOutcome::Checked {
-				source,
-				syntax_errors,
-				diagnostics,
-				..
-			} => {
-				failing_file_count += 1;
-				problem_count += syntax_errors.len() + diagnostics.len();
-				let problems = syntax_errors
-					.iter()
-					.map(Problem::from)
-					.chain(diagnostics.iter().map(Problem::from));
-				anstream::print!("{}", render(arguments.output_format, path, source, problems));
-			}
-			CheckOutcome::Unreadable(error) => {
-				failing_file_count += 1;
-				problem_count += 1;
-				let message = format!("could not read {}: {error}", path.display());
-				anstream::print!("{}", render_file_error(arguments.output_format, path, &message));
-			}
-			CheckOutcome::Unwritable(error) => {
-				failing_file_count += 1;
-				problem_count += 1;
-				let message = format!("could not write {}: {error}", path.display());
-				anstream::print!("{}", render_file_error(arguments.output_format, path, &message));
-			}
-		}
-	}
+	let file_count = results.len();
+	let failing_file_count = results.iter().filter(|(_, report)| report.problem_count > 0).count();
+	let problem_count: usize = results.iter().map(|(_, report)| report.problem_count).sum();
+	let fixed_count: usize = results.iter().map(|(_, report)| report.fixed_count).sum();
 
-	let fixed_count: usize = outcomes
-		.iter()
-		.map(|(_, outcome)| match outcome {
-			CheckOutcome::Checked { fixed_count, .. } => *fixed_count,
-			_ => 0,
-		})
-		.sum();
+	let mut output: String = results.into_iter().map(|(_, report)| report.output).collect();
 	if fixed_count > 0 {
-		anstream::println!("Fixed {fixed_count} {}.", plural(fixed_count, "problem", "problems"));
+		let _ = writeln!(
+			output,
+			"Fixed {fixed_count} {}.",
+			plural(fixed_count, "problem", "problems")
+		);
 	}
 
-	let file_count = outcomes.len();
 	if problem_count == 0 {
-		anstream::println!(
+		let _ = writeln!(
+			output,
 			"Checked {file_count} {}, no problems.",
 			plural(file_count, "file", "files")
 		);
-		return ExitCode::SUCCESS;
+	} else {
+		let _ = writeln!(
+			output,
+			"Found {problem_count} {} in {failing_file_count} of {file_count} {}.",
+			plural(problem_count, "problem", "problems"),
+			plural(file_count, "file", "files"),
+		);
+	}
+	anstream::print!("{output}");
+
+	for error in &errors {
+		anstream::eprintln!("error: {error}");
 	}
 
-	anstream::println!(
-		"Found {problem_count} {} in {failing_file_count} of {file_count} {}.",
-		plural(problem_count, "problem", "problems"),
-		plural(file_count, "file", "files"),
-	);
-
-	ExitCode::from(EXIT_CODE_FAILURE)
+	if !errors.is_empty() {
+		ExitCode::from(EXIT_CODE_ERROR)
+	} else if problem_count > 0 {
+		ExitCode::from(EXIT_CODE_FAILURE)
+	} else {
+		ExitCode::SUCCESS
+	}
 }

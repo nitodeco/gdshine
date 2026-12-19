@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -5,10 +6,10 @@ use std::process::ExitCode;
 
 use clap::Args;
 use gdshine_formatter::FormatError;
-use rayon::prelude::*;
 
 use crate::diagnostics::{Problem, plural, render_problems};
-use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
+use crate::files::{self, Outcomes};
+use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE};
 
 #[derive(Args)]
 pub struct FormatArgs {
@@ -32,22 +33,20 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 		return format_stdin(arguments.check);
 	}
 
-	let shader_files = match files::discover(&arguments.paths) {
-		Ok(workspace) => workspace.files,
+	let workspace = match files::discover(&arguments.paths) {
+		Ok(workspace) => workspace,
 		Err(message) => {
 			anstream::eprintln!("error: {message}");
 			return ExitCode::from(EXIT_CODE_ERROR);
 		}
 	};
 
-	let outcomes: Vec<(PathBuf, FormatOutcome)> = shader_files
-		.into_par_iter()
-		.map(|path| {
-			let outcome = format_file(&path, arguments.check);
-			(path, outcome)
-		})
-		.collect();
+	let Outcomes {
+		results: outcomes,
+		errors,
+	} = workspace.map_files(|file| format_file(&file.path, arguments.check));
 
+	let mut output = String::new();
 	let mut changed_count = 0_usize;
 	let mut failed_count = 0_usize;
 	for (path, outcome) in &outcomes {
@@ -56,12 +55,12 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 			FormatOutcome::Changed => {
 				changed_count += 1;
 				if arguments.check {
-					anstream::println!("Would reformat {}", path.display());
+					let _ = writeln!(output, "Would reformat {}", path.display());
 				}
 			}
 			FormatOutcome::Failed(message) => {
 				failed_count += 1;
-				anstream::print!("{message}");
+				output.push_str(message);
 			}
 		}
 	}
@@ -81,10 +80,16 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 	} else {
 		String::new()
 	};
-	anstream::println!("{changed_summary}, {unchanged_count} already formatted{failed_summary}.");
+	anstream::println!("{output}{changed_summary}, {unchanged_count} already formatted{failed_summary}.");
+
+	for error in &errors {
+		anstream::eprintln!("error: {error}");
+	}
 
 	let has_failed = failed_count > 0 || (arguments.check && changed_count > 0);
-	if has_failed {
+	if !errors.is_empty() {
+		ExitCode::from(EXIT_CODE_ERROR)
+	} else if has_failed {
 		ExitCode::from(EXIT_CODE_FAILURE)
 	} else {
 		ExitCode::SUCCESS
@@ -129,7 +134,7 @@ fn format_stdin(is_check_only: bool) -> ExitCode {
 	}
 }
 
-fn format_file(path: &PathBuf, is_check_only: bool) -> FormatOutcome {
+fn format_file(path: &Path, is_check_only: bool) -> FormatOutcome {
 	let source = match fs::read_to_string(path) {
 		Ok(source) => source,
 		Err(error) => return FormatOutcome::Failed(format!("error: could not read {}: {error}\n\n", path.display())),

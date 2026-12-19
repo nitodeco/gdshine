@@ -23,7 +23,7 @@ use lsp_types::{
 
 use crate::check::{check_text, fix_text};
 use crate::config::{self, Config};
-use crate::includes::FileIncludes;
+use crate::includes::{self, FileIncludes};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE};
 
 const SERVER_NAME: &str = "gdshine";
@@ -351,7 +351,13 @@ impl Server<'_> {
 			let resolver = EditorIncludes {
 				documents: &self.documents,
 			};
-			let (syntax_errors, diagnostics) = check_text(&path, &document.text, &config.enabled_rules(), &resolver);
+			let (syntax_errors, diagnostics) = check_text(
+				&includes::shader_name(&path),
+				includes::is_include(&path),
+				&document.text,
+				&config.enabled_rules(),
+				&resolver,
+			);
 			let index = LineIndex::new(&document.text, self.encoding);
 			let published: Vec<lsp_types::Diagnostic> = syntax_errors
 				.iter()
@@ -431,7 +437,13 @@ impl Server<'_> {
 			let resolver = EditorIncludes {
 				documents: &self.documents,
 			};
-			let (fixed, _) = fix_text(&path, &document.text, &config.enabled_rules(), &resolver);
+			let (fixed, _) = fix_text(
+				&includes::shader_name(&path),
+				includes::is_include(&path),
+				&document.text,
+				&config.enabled_rules(),
+				&resolver,
+			);
 			let edits = whole_document_edit(&document.text, fixed, self.encoding);
 			if !edits.is_empty() {
 				actions.push(CodeActionOrCommand::CodeAction(CodeAction {

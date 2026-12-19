@@ -197,12 +197,6 @@ jobs:
           cp scripts/install.sh scripts/install.ps1 artifacts/
           gh release create "$GITHUB_REF_NAME" artifacts/* --title "$GITHUB_REF_NAME" --generate-notes
 
-      - name: Move the major version tag used by the GitHub Action
-        run: |
-          major_tag="${GITHUB_REF_NAME%%.*}"
-          git tag -f "$major_tag"
-          git push -f origin "refs/tags/$major_tag"
-
   homebrew:
     name: Update Homebrew tap
     needs: release

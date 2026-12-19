@@ -48,6 +48,8 @@ Pass files or directories to work on those instead. Directories are searched rec
 
 ## Editors
 
+The [VS Code extension](editors/vscode) bundles gdshine and adds syntax highlighting. Other editors can run the language server directly.
+
 `gdshine server` runs a language server over standard input and output. It reports problems as you type, formats documents, and offers safe fixes as quick fixes and as a `source.fixAll.gdshine` action. Includes that are open in the editor are read with their unsaved changes.
 
 ## Compile checks

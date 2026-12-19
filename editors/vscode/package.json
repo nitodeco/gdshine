@@ -1,0 +1,104 @@
+{
+	"name": "gdshine",
+	"displayName": "gdshine",
+	"description": "Fast linter and formatter for Godot's shading language",
+	"version": "0.1.0",
+	"publisher": "nitodeco",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/nitodeco/gdshine"
+	},
+	"engines": {
+		"vscode": "^1.91.0"
+	},
+	"categories": [
+		"Linters",
+		"Formatters",
+		"Programming Languages"
+	],
+	"keywords": [
+		"godot",
+		"shader",
+		"gdshader",
+		"glsl"
+	],
+	"main": "./dist/extension.js",
+	"activationEvents": [],
+	"contributes": {
+		"languages": [
+			{
+				"id": "gdshader",
+				"aliases": [
+					"Godot Shader",
+					"gdshader"
+				],
+				"extensions": [
+					".gdshader",
+					".gdshaderinc"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "gdshader",
+				"scopeName": "source.gdshader",
+				"path": "./syntaxes/gdshader.tmLanguage.json"
+			}
+		],
+		"configuration": {
+			"title": "gdshine",
+			"properties": {
+				"gdshine.path": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "Path to the `gdshine` binary. Leave empty to use the one bundled with the extension, or `gdshine` on your `PATH` if none is bundled."
+				},
+				"gdshine.trace.server": {
+					"type": "string",
+					"enum": [
+						"off",
+						"messages",
+						"verbose"
+					],
+					"default": "off",
+					"description": "Log the messages between VS Code and the gdshine language server."
+				}
+			}
+		},
+		"commands": [
+			{
+				"command": "gdshine.restartServer",
+				"title": "Restart Language Server",
+				"category": "gdshine"
+			}
+		],
+		"configurationDefaults": {
+			"[gdshader]": {
+				"editor.defaultFormatter": "nitodeco.gdshine",
+				"editor.insertSpaces": false
+			}
+		}
+	},
+	"scripts": {
+		"build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+		"typecheck": "tsc --noEmit",
+		"package": "vsce package --no-dependencies",
+		"build:test": "esbuild test/suite.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/suite.js",
+		"test": "pnpm build && pnpm build:test && node test/run.mts"
+	},
+	"dependencies": {
+		"vscode-languageclient": "12.0.0"
+	},
+	"devDependencies": {
+		"@types/node": "20.19.43",
+		"@types/vscode": "1.91.0",
+		"@vscode/test-electron": "4.0.0",
+		"@vscode/vsce": "4.1.1",
+		"esbuild": "0.28.2",
+		"ovsx": "1.5.0",
+		"typescript": "7.1.2"
+	},
+	"packageManager": "pnpm@12.29.0"
+}

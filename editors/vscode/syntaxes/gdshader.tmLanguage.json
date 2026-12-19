@@ -1,0 +1,144 @@
+{
+	"$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+	"name": "Godot Shader",
+	"scopeName": "source.gdshader",
+	"patterns": [
+		{
+			"include": "#comments"
+		},
+		{
+			"include": "#preprocessor"
+		},
+		{
+			"include": "#keywords"
+		},
+		{
+			"include": "#numbers"
+		},
+		{
+			"include": "#strings"
+		},
+		{
+			"include": "#functions"
+		},
+		{
+			"include": "#builtins"
+		},
+		{
+			"include": "#operators"
+		}
+	],
+	"repository": {
+		"comments": {
+			"patterns": [
+				{
+					"name": "comment.block.gdshader",
+					"begin": "/\\*",
+					"end": "\\*/"
+				},
+				{
+					"name": "comment.line.double-slash.gdshader",
+					"match": "//.*$"
+				}
+			]
+		},
+		"preprocessor": {
+			"name": "meta.preprocessor.gdshader",
+			"begin": "^\\s*(#\\s*[a-z_]+)\\b",
+			"beginCaptures": {
+				"1": {
+					"name": "keyword.control.directive.gdshader"
+				}
+			},
+			"end": "(?<!\\\\)$",
+			"patterns": [
+				{
+					"include": "#comments"
+				},
+				{
+					"include": "#strings"
+				},
+				{
+					"include": "#numbers"
+				},
+				{
+					"name": "keyword.operator.word.gdshader",
+					"match": "\\bdefined\\b"
+				}
+			]
+		},
+		"keywords": {
+			"patterns": [
+				{
+					"name": "keyword.other.declaration.gdshader",
+					"match": "\\b(shader_type|render_mode|stencil_mode|group_uniforms)\\b"
+				},
+				{
+					"name": "keyword.control.gdshader",
+					"match": "\\b(if|else|for|while|do|switch|case|default|break|continue|return|discard)\\b"
+				},
+				{
+					"name": "storage.modifier.gdshader",
+					"match": "\\b(uniform|varying|const|global|instance|in|out|inout|flat|smooth|lowp|mediump|highp)\\b"
+				},
+				{
+					"name": "storage.type.struct.gdshader",
+					"match": "\\bstruct\\b"
+				},
+				{
+					"name": "storage.type.gdshader",
+					"match": "\\b(void|bool|bvec[234]|int|ivec[234]|uint|uvec[234]|float|vec[234]|mat[234]|[iu]?sampler2D|[iu]?sampler2DArray|[iu]?sampler3D|samplerCube|samplerCubeArray|samplerExternalOES)\\b"
+				},
+				{
+					"name": "constant.language.boolean.gdshader",
+					"match": "\\b(true|false)\\b"
+				},
+				{
+					"name": "support.constant.hint.gdshader",
+					"match": "\\b(source_color|hint_[a-z_]+|filter_[a-z_]+|repeat_[a-z_]+|instance_index)\\b"
+				}
+			]
+		},
+		"numbers": {
+			"patterns": [
+				{
+					"name": "constant.numeric.hex.gdshader",
+					"match": "\\b0[xX][0-9a-fA-F]+[uU]?\\b"
+				},
+				{
+					"name": "constant.numeric.float.gdshader",
+					"match": "(?<![\\w.])(\\d+\\.\\d*|\\.\\d+|\\d+(?=[eE]))([eE][+-]?\\d+)?[fF]?"
+				},
+				{
+					"name": "constant.numeric.integer.gdshader",
+					"match": "\\b\\d+[uU]?\\b"
+				}
+			]
+		},
+		"strings": {
+			"name": "string.quoted.double.gdshader",
+			"begin": "\"",
+			"end": "\""
+		},
+		"functions": {
+			"match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+			"captures": {
+				"1": {
+					"name": "entity.name.function.gdshader"
+				}
+			}
+		},
+		"builtins": {
+			"name": "variable.language.gdshader",
+			"match": "\\b[A-Z][A-Z0-9_]*\\b"
+		},
+		"operators": {
+			"patterns": [
+				{
+					"name": "keyword.operator.gdshader",
+					"match": "[-+*/%=<>!&|^~?:]"
+				}
+			]
+		}
+	}
+}

@@ -167,3 +167,57 @@ fn reports_unknown_characters() {
 			.any(|token| token.kind == SyntaxKind::ErrorToken)
 	);
 }
+
+#[test]
+fn lexes_every_operator() {
+	let operators = [
+		("<<=", SyntaxKind::ShlEq),
+		(">>=", SyntaxKind::ShrEq),
+		("++", SyntaxKind::PlusPlus),
+		("--", SyntaxKind::MinusMinus),
+		("<<", SyntaxKind::Shl),
+		(">>", SyntaxKind::Shr),
+		("&&", SyntaxKind::AmpAmp),
+		("||", SyntaxKind::PipePipe),
+		("==", SyntaxKind::EqEq),
+		("!=", SyntaxKind::BangEq),
+		("<=", SyntaxKind::LtEq),
+		(">=", SyntaxKind::GtEq),
+		("+=", SyntaxKind::PlusEq),
+		("-=", SyntaxKind::MinusEq),
+		("*=", SyntaxKind::StarEq),
+		("/=", SyntaxKind::SlashEq),
+		("%=", SyntaxKind::PercentEq),
+		("&=", SyntaxKind::AmpEq),
+		("|=", SyntaxKind::PipeEq),
+		("^=", SyntaxKind::CaretEq),
+		("(", SyntaxKind::LParen),
+		(")", SyntaxKind::RParen),
+		("[", SyntaxKind::LBracket),
+		("]", SyntaxKind::RBracket),
+		("{", SyntaxKind::LBrace),
+		("}", SyntaxKind::RBrace),
+		(";", SyntaxKind::Semicolon),
+		(",", SyntaxKind::Comma),
+		(".", SyntaxKind::Dot),
+		(":", SyntaxKind::Colon),
+		("?", SyntaxKind::Question),
+		("+", SyntaxKind::Plus),
+		("-", SyntaxKind::Minus),
+		("*", SyntaxKind::Star),
+		("/", SyntaxKind::Slash),
+		("%", SyntaxKind::Percent),
+		("&", SyntaxKind::Amp),
+		("|", SyntaxKind::Pipe),
+		("^", SyntaxKind::Caret),
+		("~", SyntaxKind::Tilde),
+		("!", SyntaxKind::Bang),
+		("<", SyntaxKind::Lt),
+		(">", SyntaxKind::Gt),
+		("=", SyntaxKind::Eq),
+	];
+
+	for (text, kind) in operators {
+		assert_eq!(kinds_and_texts(text), [(kind, text)], "{text}");
+	}
+}

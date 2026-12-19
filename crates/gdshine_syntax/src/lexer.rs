@@ -16,52 +16,63 @@ pub struct Tokenized {
 	pub errors: Vec<SyntaxError>,
 }
 
-const PUNCTUATION_BY_TEXT: &[(&str, SyntaxKind)] = &[
-	("<<=", SyntaxKind::ShlEq),
-	(">>=", SyntaxKind::ShrEq),
-	("++", SyntaxKind::PlusPlus),
-	("--", SyntaxKind::MinusMinus),
-	("<<", SyntaxKind::Shl),
-	(">>", SyntaxKind::Shr),
-	("&&", SyntaxKind::AmpAmp),
-	("||", SyntaxKind::PipePipe),
-	("==", SyntaxKind::EqEq),
-	("!=", SyntaxKind::BangEq),
-	("<=", SyntaxKind::LtEq),
-	(">=", SyntaxKind::GtEq),
-	("+=", SyntaxKind::PlusEq),
-	("-=", SyntaxKind::MinusEq),
-	("*=", SyntaxKind::StarEq),
-	("/=", SyntaxKind::SlashEq),
-	("%=", SyntaxKind::PercentEq),
-	("&=", SyntaxKind::AmpEq),
-	("|=", SyntaxKind::PipeEq),
-	("^=", SyntaxKind::CaretEq),
-	("(", SyntaxKind::LParen),
-	(")", SyntaxKind::RParen),
-	("[", SyntaxKind::LBracket),
-	("]", SyntaxKind::RBracket),
-	("{", SyntaxKind::LBrace),
-	("}", SyntaxKind::RBrace),
-	(";", SyntaxKind::Semicolon),
-	(",", SyntaxKind::Comma),
-	(".", SyntaxKind::Dot),
-	(":", SyntaxKind::Colon),
-	("?", SyntaxKind::Question),
-	("+", SyntaxKind::Plus),
-	("-", SyntaxKind::Minus),
-	("*", SyntaxKind::Star),
-	("/", SyntaxKind::Slash),
-	("%", SyntaxKind::Percent),
-	("&", SyntaxKind::Amp),
-	("|", SyntaxKind::Pipe),
-	("^", SyntaxKind::Caret),
-	("~", SyntaxKind::Tilde),
-	("!", SyntaxKind::Bang),
-	("<", SyntaxKind::Lt),
-	(">", SyntaxKind::Gt),
-	("=", SyntaxKind::Eq),
-];
+/// The length and kind of the punctuation at the start of `bytes`, longest match first.
+fn punctuation(bytes: &[u8]) -> Option<(usize, SyntaxKind)> {
+	use SyntaxKind as Kind;
+
+	let (first, second, third) = match bytes {
+		[first, second, third, ..] => (*first, Some(*second), Some(*third)),
+		[first, second] => (*first, Some(*second), None),
+		[first] => (*first, None, None),
+		[] => return None,
+	};
+
+	let kind_with_equals = |single: Kind, with_equals: Kind| {
+		if second == Some(b'=') {
+			(2, with_equals)
+		} else {
+			(1, single)
+		}
+	};
+
+	let matched = match first {
+		b'(' => (1, Kind::LParen),
+		b')' => (1, Kind::RParen),
+		b'[' => (1, Kind::LBracket),
+		b']' => (1, Kind::RBracket),
+		b'{' => (1, Kind::LBrace),
+		b'}' => (1, Kind::RBrace),
+		b';' => (1, Kind::Semicolon),
+		b',' => (1, Kind::Comma),
+		b'.' => (1, Kind::Dot),
+		b':' => (1, Kind::Colon),
+		b'?' => (1, Kind::Question),
+		b'~' => (1, Kind::Tilde),
+		b'+' if second == Some(b'+') => (2, Kind::PlusPlus),
+		b'+' => kind_with_equals(Kind::Plus, Kind::PlusEq),
+		b'-' if second == Some(b'-') => (2, Kind::MinusMinus),
+		b'-' => kind_with_equals(Kind::Minus, Kind::MinusEq),
+		b'*' => kind_with_equals(Kind::Star, Kind::StarEq),
+		b'/' => kind_with_equals(Kind::Slash, Kind::SlashEq),
+		b'%' => kind_with_equals(Kind::Percent, Kind::PercentEq),
+		b'^' => kind_with_equals(Kind::Caret, Kind::CaretEq),
+		b'!' => kind_with_equals(Kind::Bang, Kind::BangEq),
+		b'=' => kind_with_equals(Kind::Eq, Kind::EqEq),
+		b'&' if second == Some(b'&') => (2, Kind::AmpAmp),
+		b'&' => kind_with_equals(Kind::Amp, Kind::AmpEq),
+		b'|' if second == Some(b'|') => (2, Kind::PipePipe),
+		b'|' => kind_with_equals(Kind::Pipe, Kind::PipeEq),
+		b'<' if second == Some(b'<') && third == Some(b'=') => (3, Kind::ShlEq),
+		b'<' if second == Some(b'<') => (2, Kind::Shl),
+		b'<' => kind_with_equals(Kind::Lt, Kind::LtEq),
+		b'>' if second == Some(b'>') && third == Some(b'=') => (3, Kind::ShrEq),
+		b'>' if second == Some(b'>') => (2, Kind::Shr),
+		b'>' => kind_with_equals(Kind::Gt, Kind::GtEq),
+		_ => return None,
+	};
+
+	Some(matched)
+}
 
 /// Splits a shader into tokens. Never fails: text it doesn't recognise becomes error tokens.
 #[must_use]
@@ -119,14 +130,11 @@ impl Lexer<'_> {
 		{
 			self.number(start)
 		} else if first_character.is_ascii_alphabetic() || first_character == '_' {
-			self.eat_while(|character| character.is_ascii_alphanumeric() || character == '_');
+			self.eat_ascii_while(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
 			SyntaxKind::from_keyword(&self.text[start..self.position]).unwrap_or(SyntaxKind::Ident)
-		} else if let Some((punctuation, kind)) = PUNCTUATION_BY_TEXT
-			.iter()
-			.find(|(punctuation, _)| rest.starts_with(punctuation))
-		{
-			self.position += punctuation.len();
-			*kind
+		} else if let Some((length, kind)) = punctuation(rest.as_bytes()) {
+			self.position += length;
+			kind
 		} else {
 			self.position += first_character.len_utf8();
 			let message = if first_character == '#' {
@@ -155,6 +163,15 @@ impl Lexer<'_> {
 			.char_indices()
 			.find(|&(_, character)| !predicate(character))
 			.map_or(self.rest().len(), |(index, _)| index);
+		self.position += length;
+	}
+
+	fn eat_ascii_while(&mut self, predicate: impl Fn(u8) -> bool) {
+		let length = self
+			.rest()
+			.bytes()
+			.position(|byte| !predicate(byte))
+			.unwrap_or(self.rest().len());
 		self.position += length;
 	}
 
@@ -212,13 +229,13 @@ impl Lexer<'_> {
 
 		if is_hex {
 			self.position += 2;
-			self.eat_while(|character| character.is_ascii_hexdigit());
+			self.eat_ascii_while(|byte| byte.is_ascii_hexdigit());
 		} else {
-			self.eat_while(|character| character.is_ascii_digit());
+			self.eat_ascii_while(|byte| byte.is_ascii_digit());
 			if self.rest().starts_with('.') {
 				is_float = true;
 				self.position += 1;
-				self.eat_while(|character| character.is_ascii_digit());
+				self.eat_ascii_while(|byte| byte.is_ascii_digit());
 			}
 
 			let mut exponent = self.rest().chars();
@@ -234,7 +251,7 @@ impl Lexer<'_> {
 				if self.rest().starts_with(['+', '-']) {
 					self.position += 1;
 				}
-				self.eat_while(|character| character.is_ascii_digit());
+				self.eat_ascii_while(|byte| byte.is_ascii_digit());
 			}
 		}
 

@@ -3,5 +3,6 @@ source: crates/gdshine_linter/src/lib.test.rs
 expression: lint_report(&text)
 input_file: crates/gdshine_linter/src/__test__/linter/suppression.gdshader
 ---
-8: division-by-zero division by zero: `0.0`
-10: division-by-zero division by zero: `0.0`
+4: naming-convention macro `reported_macro` should be written in CONSTANT_CASE, like `REPORTED_MACRO`: `reported_macro`
+11: division-by-zero division by zero: `0.0`
+13: division-by-zero division by zero: `0.0`

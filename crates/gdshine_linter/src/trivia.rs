@@ -1,6 +1,6 @@
 //! Facts about a shader's comments and directives, gathered in one walk over its tokens.
 
-use gdshine_syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize};
+use gdshine_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 
 use crate::{Diagnostic, Rule};
 
@@ -9,11 +9,29 @@ const SUPPRESSION_PREFIX: &str = "gdshine-ignore";
 
 /// A `// gdshine-ignore` comment.
 struct Suppression {
-	/// Where the comment starts.
-	offset: TextSize,
+	/// Where the code it applies to starts and ends. Every line in between is covered.
+	range: TextRange,
 	/// Whether the comment is on a line of its own, so it applies to the next line rather than its own.
 	is_own_line: bool,
 	rules: SuppressedRules,
+}
+
+/// Where the code a comment at the end of a line applies to starts: the statement that ends before the comment, which
+/// can span several lines, or else the comment itself.
+fn trailing_suppression_start(comment: &SyntaxToken) -> TextSize {
+	let mut maybe_previous = comment.prev_token();
+	while let Some(previous) = maybe_previous.filter(|token| token.kind() == SyntaxKind::Whitespace) {
+		if previous.text().contains('\n') {
+			return comment.text_range().start();
+		}
+		maybe_previous = previous.prev_token();
+	}
+
+	maybe_previous
+		.filter(|token| token.kind() == SyntaxKind::Semicolon)
+		.map_or(comment.text_range().start(), |semicolon| {
+			semicolon.parent().text_range().start()
+		})
 }
 
 enum SuppressedRules {
@@ -58,16 +76,32 @@ impl<'t> Trivia<'t> {
 				SyntaxKind::PreprocessorDirective => {
 					let text = token.text();
 					let offset = token.text_range().start();
+					// A directive runs to the end of its line, so it holds the comment after it.
+					let maybe_rules = text
+						.rfind("//")
+						.and_then(|comment_start| parse_suppression(&text[comment_start..]));
+					if let Some(rules) = maybe_rules {
+						trivia.suppressions.push(Suppression {
+							range: token.text_range(),
+							is_own_line: false,
+							rules,
+						});
+					}
 					trivia.has_include |= text.trim_start_matches('#').trim_start().starts_with("include");
 					if let Some((name, range)) = defined_macro(text, offset) {
 						trivia.macro_names.push((name, range));
 					}
 					trivia.directives.push(text);
 				}
-				SyntaxKind::LineComment => {
+				SyntaxKind::LineComment | SyntaxKind::BlockComment => {
 					if let Some(rules) = parse_suppression(token.text()) {
+						let start = if is_at_line_start {
+							token.text_range().start()
+						} else {
+							trailing_suppression_start(&token)
+						};
 						trivia.suppressions.push(Suppression {
-							offset: token.text_range().start(),
+							range: TextRange::new(start, token.text_range().end()),
 							is_own_line: is_at_line_start,
 							rules,
 						});
@@ -94,19 +128,24 @@ impl<'t> Trivia<'t> {
 
 		let text = root.text();
 		let line_of = |offset: TextSize| text[..usize::from(offset)].matches('\n').count();
-		let suppressed_lines: Vec<(usize, &SuppressedRules)> = self
+		let suppressed_lines: Vec<(std::ops::RangeInclusive<usize>, &SuppressedRules)> = self
 			.suppressions
 			.iter()
 			.map(|suppression| {
-				let line = line_of(suppression.offset) + usize::from(suppression.is_own_line);
-				(line, &suppression.rules)
+				let lines = if suppression.is_own_line {
+					let next_line = line_of(suppression.range.end()) + 1;
+					next_line..=next_line
+				} else {
+					line_of(suppression.range.start())..=line_of(suppression.range.end())
+				};
+				(lines, &suppression.rules)
 			})
 			.collect();
 
 		diagnostics.retain(|diagnostic| {
 			let line = line_of(diagnostic.range.start());
-			!suppressed_lines.iter().any(|(suppressed_line, rules)| {
-				*suppressed_line == line
+			!suppressed_lines.iter().any(|(lines, rules)| {
+				lines.contains(&line)
 					&& match rules {
 						SuppressedRules::All => true,
 						SuppressedRules::Only(rules) => rules.contains(&diagnostic.rule),
@@ -116,13 +155,16 @@ impl<'t> Trivia<'t> {
 	}
 }
 
-/// Reads `// gdshine-ignore` (all rules) or `// gdshine-ignore: rule-a, rule-b`.
+/// Reads `// gdshine-ignore` (all rules) or `// gdshine-ignore: rule-a, rule-b` from a line or block comment. A reason
+/// can follow after `--`.
 fn parse_suppression(comment: &str) -> Option<SuppressedRules> {
-	let rest = comment
-		.trim_start_matches('/')
-		.trim()
-		.strip_prefix(SUPPRESSION_PREFIX)?;
-	if rest.is_empty() {
+	let content = match comment.strip_prefix("/*") {
+		Some(block) => block.strip_suffix("*/").unwrap_or(block),
+		None => comment.trim_start_matches('/'),
+	};
+	let rest = content.trim().strip_prefix(SUPPRESSION_PREFIX)?;
+	let (rest, _reason) = rest.split_once("--").unwrap_or((rest, ""));
+	if rest.trim().is_empty() {
 		return Some(SuppressedRules::All);
 	}
 

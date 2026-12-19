@@ -19,4 +19,13 @@ void fragment() {
 	}
 	float scoped = 2.0;
 	ALBEDO = color.rgb * scoped;
+	float shadowed = 1.0;
+	{
+		float shadowed = 2.0;
+		ALBEDO.r = shadowed;
+	}
+	float outer = 1.0;
+	{
+		float outer = outer;
+	}
 }

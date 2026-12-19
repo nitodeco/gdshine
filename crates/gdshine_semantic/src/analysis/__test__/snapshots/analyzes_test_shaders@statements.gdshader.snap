@@ -23,7 +23,7 @@ input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/statements.gds
 39: InvalidStatement: Duplicated case label: 1.
 43: FloatComparison: Direct floating-point comparison (this may not evaluate to `true` as you expect). Instead, use `abs(a - b) < 0.0001` for an approximate but predictable comparison.
 45: InvalidAssignment: Swizzling assignment contains duplicates.
-46: TypeMismatch: 'void' function cannot return a value.
+46: InvalidStatement: Using 'return' in the 'fragment' processor function is incorrect.
 50: InvalidAssignment: Assignment to constant expression.
 51: InvalidAssignment: Assignment to constant expression.
 52: InvalidAssignment: Assignment to constant expression.

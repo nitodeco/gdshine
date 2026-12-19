@@ -3,7 +3,7 @@ source: crates/gdshine_syntax/src/lib.test.rs
 expression: parse(&text).debug_dump()
 input_file: crates/gdshine_syntax/src/__test__/parser/recovery.gdshader
 ---
-Root@0..346
+Root@0..387
   ShaderTypeDecl@0..19
     ShaderTypeKw@0..11 "shader_type"
     Whitespace@11..12 " "
@@ -237,7 +237,37 @@ Root@0..346
         Semicolon@342..343 ";"
       Whitespace@343..344 "\n"
       RBrace@344..345 "}"
-  Whitespace@345..346 "\n"
+  Whitespace@345..347 "\n\n"
+  VarDecl@347..386
+    ConstKw@347..352 "const"
+    Whitespace@352..353 " "
+    TypeRef@353..358
+      Ident@353..358 "float"
+    Whitespace@358..359 " "
+    Declarator@359..385
+      Ident@359..366 "FALLOFF"
+      ArraySize@366..369
+        LBracket@366..367 "["
+        Literal@367..368
+          IntNumber@367..368 "2"
+        RBracket@368..369 "]"
+      Whitespace@369..370 " "
+      Eq@370..371 "="
+      Whitespace@371..372 " "
+      InitList@372..385
+        LBrace@372..373 "{"
+        Whitespace@373..374 " "
+        Literal@374..377
+          FloatNumber@374..377 "1.0"
+        Comma@377..378 ","
+        Whitespace@378..379 " "
+        Literal@379..382
+          FloatNumber@379..382 "0.5"
+        Comma@382..383 ","
+        Whitespace@383..384 " "
+        RBrace@384..385 "}"
+    Semicolon@385..386 ";"
+  Whitespace@386..387 "\n"
 error 19..19: expected `;`
 error 46..47: expected a hint
 error 65..65: expected an identifier
@@ -248,3 +278,4 @@ error 142..142: expected `;`
 error 184..185: unexpected character `@`
 error 235..236: expected a declaration
 error 317..318: expected a statement
+error 384..385: expected an expression

@@ -1,6 +1,6 @@
 //! Statements and variable declarations.
 
-use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
+use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use super::ty::{Access, ArraySize, Ty};
 use super::{Analyzer, Check, Global, GlobalKind, Local, child, first_token, has_token, is_expression};
@@ -8,6 +8,26 @@ use crate::types::DataType;
 
 /// Shader types whose shaders may use `discard`.
 const DISCARD_SHADER_TYPES: &[&str] = &["canvas_item", "spatial"];
+
+/// Whether Godot finds the end of a `switch` after its last case. It does when one of the case's own statements is a
+/// `break` or `return`. When one is inside braces, what Godot does depends on what follows, so that is left alone.
+fn ends_switch(last_clause: &SyntaxNode) -> bool {
+	let is_ending = |kind: SyntaxKind| matches!(kind, SyntaxKind::BreakStmt | SyntaxKind::ReturnStmt);
+	last_clause.children().any(|statement| is_ending(statement.kind()))
+		|| last_clause
+			.descendants()
+			.filter(|node| node.kind() == SyntaxKind::Block)
+			.any(|block| block.descendants().any(|node| is_ending(node.kind())))
+}
+
+fn has_precision(declaration: &SyntaxNode) -> bool {
+	declaration.descendants_with_tokens().any(|element| {
+		matches!(
+			element.kind(),
+			SyntaxKind::LowpKw | SyntaxKind::MediumpKw | SyntaxKind::HighpKw
+		)
+	})
+}
 
 impl<'t> Analyzer<'t> {
 	/// The statements of a block, in the current scope.
@@ -39,7 +59,7 @@ impl<'t> Analyzer<'t> {
 				"'break' is not allowed outside of a loop or 'switch' statement.",
 				statement.text_range(),
 			),
-			SyntaxKind::ContinueStmt if self.loop_depth == 0 => self.report(
+			SyntaxKind::ContinueStmt if self.continue_depth == 0 => self.report(
 				Check::InvalidStatement,
 				"'continue' is not allowed outside of a loop.",
 				statement.text_range(),
@@ -103,6 +123,13 @@ impl<'t> Analyzer<'t> {
 				},
 				SyntaxElement::Node(node) => match part {
 					Part::Initializer => {
+						if node.kind() != SyntaxKind::VarDecl {
+							self.report(
+								Check::InvalidStatement,
+								"The left expression is expected to be a variable declaration.",
+								node.text_range(),
+							);
+						}
 						self.statement(&node);
 						part = Part::Condition;
 					}
@@ -112,8 +139,10 @@ impl<'t> Analyzer<'t> {
 					}
 					Part::Body => {
 						self.loop_depth += 1;
+						self.continue_depth += 1;
 						self.body(&node);
 						self.loop_depth -= 1;
+						self.continue_depth -= 1;
 					}
 				},
 			}
@@ -128,22 +157,31 @@ impl<'t> Analyzer<'t> {
 				self.expression(&part);
 			} else {
 				self.loop_depth += 1;
+				self.continue_depth += 1;
 				self.body(&part);
 				self.loop_depth -= 1;
+				self.continue_depth -= 1;
 			}
 		}
 	}
 
 	fn switch_statement(&mut self, statement: &SyntaxNode<'t>) {
 		let mut case_values: Vec<i64> = Vec::new();
-		self.push_scope();
+		let mut maybe_switch_type: Option<DataType> = None;
+		let mut has_default = false;
+		let maybe_last_clause = statement.children().filter(|part| !is_expression(part.kind())).last();
+		// Godot doesn't let `continue` reach a loop from inside a `switch`.
+		let outer_continue_depth = std::mem::take(&mut self.continue_depth);
 		self.switch_depth += 1;
 
 		for part in statement.children() {
 			if is_expression(part.kind()) {
 				let value = self.expression(&part);
-				let is_integer = value.ty.is(DataType::Int) || value.ty.is(DataType::Uint);
-				if !value.ty.is_unknown() && !is_integer {
+				maybe_switch_type = value
+					.ty
+					.maybe_data()
+					.filter(|data_type| matches!(data_type, DataType::Int | DataType::Uint));
+				if !value.ty.is_unknown() && maybe_switch_type.is_none() {
 					self.report(
 						Check::TypeMismatch,
 						"Expected an integer or unsigned integer expression.",
@@ -153,31 +191,102 @@ impl<'t> Analyzer<'t> {
 				continue;
 			}
 
+			if part.kind() == SyntaxKind::DefaultClause {
+				if has_default {
+					let range = part.first_token().map_or(part.text_range(), SyntaxToken::text_range);
+					self.report(
+						Check::InvalidStatement,
+						"Default case must be defined only once.",
+						range,
+					);
+				}
+				has_default = true;
+			}
+
+			// Each case is a scope of its own, and ends at its first `break` or `return`.
+			self.push_scope();
+			let mut maybe_ending: Option<&str> = None;
 			for clause_part in part.children() {
 				let is_case_value = part.kind() == SyntaxKind::CaseClause
 					&& is_expression(clause_part.kind())
 					&& clause_part.text_range().start() < first_colon_offset(&part);
 				if is_case_value {
-					self.case_value(&clause_part, &mut case_values);
-				} else {
-					self.statement(&clause_part);
+					self.case_value(&clause_part, maybe_switch_type, &mut case_values);
+					continue;
 				}
+
+				if let Some(ending) = maybe_ending.take() {
+					self.report(
+						Check::InvalidStatement,
+						format!("Expected 'case', 'default' or '}}' after '{ending}'."),
+						clause_part.text_range(),
+					);
+				}
+				self.statement(&clause_part);
+				maybe_ending = match clause_part.kind() {
+					SyntaxKind::BreakStmt => Some("break"),
+					SyntaxKind::ReturnStmt => Some("return"),
+					_ => maybe_ending,
+				};
 			}
+			self.pop_scope();
+		}
+
+		match maybe_last_clause {
+			Some(last_clause) if !ends_switch(&last_clause) => {
+				let range = last_clause
+					.first_token()
+					.map_or(last_clause.text_range(), SyntaxToken::text_range);
+				self.report(
+					Check::InvalidStatement,
+					"The last case of a 'switch' must end with 'break' or 'return'.",
+					range,
+				);
+			}
+			None if first_token(statement, SyntaxKind::LBrace).is_some() => self.report(
+				Check::InvalidStatement,
+				"Expected a 'case' or 'default'.",
+				statement.text_range(),
+			),
+			_ => {}
 		}
 
 		self.switch_depth -= 1;
-		self.pop_scope();
+		self.continue_depth = outer_continue_depth;
 	}
 
-	fn case_value(&mut self, case_value: &SyntaxNode<'t>, case_values: &mut Vec<i64>) {
+	/// Checks a case label, which Godot wants to be an integer literal or constant of the type switched on.
+	fn case_value(
+		&mut self,
+		case_value: &SyntaxNode<'t>,
+		maybe_switch_type: Option<DataType>,
+		case_values: &mut Vec<i64>,
+	) {
 		let value = self.expression(case_value);
-		let is_integer = value.ty.is(DataType::Int) || value.ty.is(DataType::Uint);
-		if !value.ty.is_unknown() && !is_integer {
-			self.report(
-				Check::TypeMismatch,
-				"Expected an integer constant.",
-				case_value.text_range(),
-			);
+		let is_negated_literal = case_value.kind() == SyntaxKind::PrefixExpr
+			&& case_value
+				.first_token()
+				.is_some_and(|operator| operator.kind() == SyntaxKind::Minus)
+			&& case_value
+				.first_child()
+				.is_some_and(|operand| operand.kind() == SyntaxKind::Literal);
+		let is_constant = match case_value.kind() {
+			SyntaxKind::Literal => true,
+			SyntaxKind::NameRef => value.access == Access::Constant || value.ty.is_unknown(),
+			_ => is_negated_literal,
+		};
+		let has_switch_type = match (maybe_switch_type, value.ty.maybe_data()) {
+			(Some(switch_type), Some(case_type)) => switch_type == case_type,
+			(None, Some(case_type)) => matches!(case_type, DataType::Int | DataType::Uint),
+			(_, None) => true,
+		};
+		if !is_constant || !has_switch_type {
+			let message = if maybe_switch_type == Some(DataType::Uint) {
+				"Expected an unsigned integer constant."
+			} else {
+				"Expected an integer constant."
+			};
+			self.report(Check::TypeMismatch, message, case_value.text_range());
 			return;
 		}
 
@@ -207,6 +316,14 @@ impl<'t> Analyzer<'t> {
 		let Some(context) = &self.maybe_function else {
 			return;
 		};
+		if context.maybe_stage.is_some() {
+			let message = format!(
+				"Using 'return' in the '{}' processor function is incorrect.",
+				context.name
+			);
+			self.report(Check::InvalidStatement, message, statement.text_range());
+			return;
+		}
 		let return_ty = context.function.return_ty.clone();
 		if return_ty.is_unknown() {
 			return;
@@ -265,11 +382,44 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
+	/// Reports a variable type Godot rejects: `void`, a sampler, or a boolean with a precision.
+	fn check_variable_type(
+		&mut self,
+		declaration: &SyntaxNode<'t>,
+		base_ty: &Ty,
+		type_range: TextRange,
+		is_constant: bool,
+	) {
+		match base_ty.maybe_data() {
+			Some(DataType::Void) => self.report(
+				Check::InvalidDeclaration,
+				"The 'void' data type is not allowed here.",
+				type_range,
+			),
+			Some(data_type) if data_type.is_sampler() => {
+				let kind = if is_constant { "constant" } else { "variable" };
+				self.report(
+					Check::InvalidDeclaration,
+					format!("Invalid {kind} type (samplers are not allowed)."),
+					type_range,
+				);
+			}
+			Some(data_type) if data_type.scalar() == Some(DataType::Bool) && has_precision(declaration) => self.report(
+				Check::InvalidDeclaration,
+				"The precision modifier cannot be used on boolean types.",
+				type_range,
+			),
+			_ => {}
+		}
+	}
+
 	/// A local variable declaration, or a global constant when `is_global`.
 	pub(super) fn variable_declaration(&mut self, declaration: &SyntaxNode<'t>, is_global: bool) {
 		let is_constant = has_token(declaration, SyntaxKind::ConstKw);
-		let base_ty = child(declaration, SyntaxKind::TypeRef)
-			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
+		let maybe_type_reference = child(declaration, SyntaxKind::TypeRef);
+		let base_ty = maybe_type_reference.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
+		let type_range = maybe_type_reference.map_or(declaration.text_range(), SyntaxNode::text_range);
+		self.check_variable_type(declaration, &base_ty, type_range, is_constant);
 
 		for declarator in declaration
 			.children()
@@ -278,13 +428,26 @@ impl<'t> Analyzer<'t> {
 			let Some(name) = first_token(&declarator, SyntaxKind::Ident) else {
 				continue;
 			};
-			let mut ty = match child(&declarator, SyntaxKind::ArraySize) {
+			let maybe_size = child(&declarator, SyntaxKind::ArraySize);
+			if let Some(size) = maybe_size.filter(|_| base_ty.maybe_array.is_some()) {
+				self.report(
+					Check::InvalidDeclaration,
+					"Array size is already defined.",
+					size.text_range(),
+				);
+			}
+			let mut ty = match maybe_size {
 				Some(size) => {
 					let array_size = self.array_size(&size);
 					base_ty.clone().with_array(Some(array_size))
 				}
 				None => base_ty.clone(),
 			};
+			let has_empty_size = maybe_size
+				.or_else(|| {
+					maybe_type_reference.and_then(|type_reference| child(&type_reference, SyntaxKind::ArraySize))
+				})
+				.is_some_and(|size| size.first_child().is_none());
 
 			let maybe_initializer = declarator
 				.children()
@@ -315,6 +478,11 @@ impl<'t> Analyzer<'t> {
 				None if is_constant => self.report(
 					Check::InvalidDeclaration,
 					"Expected initialization of constant.",
+					name.text_range(),
+				),
+				None if has_empty_size => self.report(
+					Check::InvalidDeclaration,
+					"Expected array initialization.",
 					name.text_range(),
 				),
 				None => {}

@@ -1,0 +1,54 @@
+---
+source: crates/gdshine_semantic/src/analysis/mod.test.rs
+expression: "analysis_report(&text, Options::default())"
+input_file: crates/gdshine_semantic/src/analysis/__test__/shaders/declarations.gdshader
+---
+2: InvalidShaderType: Shader type is already defined.
+4: InvalidRenderMode: Duplicated stencil mode reference value: '1'.
+6: InvalidDeclaration: Empty structs are not allowed.
+11: Redefinition: Redefinition of 'roughness'.
+12: InvalidDeclaration: A 'sampler2D' data type is not allowed here.
+13: InvalidDeclaration: Struct members cannot have a default value.
+14: InvalidDeclaration: Unknown array size is forbidden in that context.
+22: InvalidDeclaration: The 'struct' data type is not supported for uniforms.
+23: InvalidDeclaration: The 'void' data type is not allowed here.
+24: TypeMismatch: Can't convert constant to 'sampler2D'.
+25: InvalidHint: Source color hint is for 'vec3', 'vec4' or sampler types only.
+26: InvalidDeclaration: The 'instance' qualifier is not supported for sampler types.
+27: InvalidDeclaration: The 'instance' qualifier is not supported for matrix types.
+28: InvalidDeclaration: The 'global' qualifier is not supported for uniform arrays.
+29: InvalidDeclaration: Unknown array size is forbidden in that context.
+30: InvalidHint: Expected a ','.
+31: InvalidHint: Expected a ')'.
+32: InvalidHint: Expected a string constant.
+33: InvalidHint: Redefinition of filter mode: 'filter_linear'. The filter mode has already been set to 'filter_nearest'.
+34: InvalidHint: Redefinition of repeat mode: 'repeat_disable'. The repeat mode has already been set to 'repeat_enable'.
+35: InvalidDeclaration: 'hint_range' is a reserved word and can't be used as a name.
+37: InvalidDeclaration: The 'struct' data type is not allowed here.
+38: InvalidDeclaration: Invalid data type for varying.
+39: InvalidDeclaration: Interpolation modifiers cannot be used with boolean types.
+41: InvalidDeclaration: Invalid constant type (samplers are not allowed).
+42: InvalidDeclaration: Array size is already defined.
+44: Redefinition: Redefinition of 'sin'.
+48: InvalidDeclaration: Unknown array size is forbidden in that context.
+52: InvalidDeclaration: Opaque types cannot be output parameters.
+52: InvalidDeclaration: Unknown array size is forbidden in that context.
+52: InvalidDeclaration: Expected an identifier for argument name.
+56: InvalidCall: Function 'fragment' can't be called from source code.
+60: InvalidDeclaration: Invalid variable type (samplers are not allowed).
+61: InvalidDeclaration: The 'void' data type is not allowed here.
+62: InvalidDeclaration: The precision modifier cannot be used on boolean types.
+63: InvalidDeclaration: Expected array initialization.
+64: InvalidDeclaration: Expected a positive integer constant.
+65: InvalidDeclaration: Expected a positive integer constant.
+66: InvalidDeclaration: Expected a positive integer constant.
+67: TypeMismatch: Invalid (hexadecimal) numeric constant.
+69: InvalidCall: Expected 2 arguments for the 'Light' constructor, found 1.
+73: InvalidStatement: The left expression is expected to be a variable declaration.
+78: InvalidStatement: Expected 'case', 'default' or '}' after 'break'.
+80: InvalidStatement: 'continue' is not allowed outside of a loop.
+81: TypeMismatch: Expected an integer constant.
+83: InvalidStatement: Duplicated case label: 1.
+87: InvalidStatement: Default case must be defined only once.
+87: InvalidStatement: The last case of a 'switch' must end with 'break' or 'return'.
+92: InvalidStatement: Using 'return' in the 'fragment' processor function is incorrect.

@@ -24,3 +24,5 @@ void after_junk() {
 	) ] * 2.0;
 	float y = 1.0;
 }
+
+const float FALLOFF[2] = { 1.0, 0.5, };

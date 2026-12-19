@@ -9,7 +9,7 @@ use super::{
 	Analyzer, Check, Function, FunctionContext, Global, GlobalKind, Local, MAX_UNIFORM_BUFFER_SIZE, Parameter,
 	Qualifier, child, first_token, has_token,
 };
-use crate::builtins::{HINTS, Mode};
+use crate::builtins::{HINTS, Mode, is_builtin_function};
 use crate::types::DataType;
 
 /// The highest index an `instance_index` hint may use.
@@ -58,6 +58,55 @@ fn is_integer_varying(data_type: DataType) -> bool {
 	matches!(data_type.scalar(), Some(DataType::Int | DataType::Uint))
 }
 
+/// What a hint sets on a uniform. Each can be set once.
+enum HintSlot {
+	Hint,
+	Filter,
+	Repeat,
+}
+
+/// The slot a hint takes, if it takes one. On a sampler, `source_color` goes with any other hint.
+fn hint_slot(hint: &str, is_sampler: bool) -> Option<HintSlot> {
+	match hint {
+		"source_color" if is_sampler => None,
+		"no_storage" | "no_editor" | "instance_index" => None,
+		_ if hint.starts_with("filter_") => Some(HintSlot::Filter),
+		_ if hint.starts_with("repeat_") => Some(HintSlot::Repeat),
+		_ => Some(HintSlot::Hint),
+	}
+}
+
+/// Whether a hint for one of the textures the renderer provides can be used in a shader type.
+fn hint_supports_shader_type(hint: &str, shader_type: &str) -> bool {
+	match hint {
+		"hint_screen_texture" => matches!(shader_type, "spatial" | "canvas_item"),
+		"hint_depth_texture" | "hint_normal_roughness_texture" => shader_type == "spatial",
+		_ if hint.starts_with("hint_blit_source") => shader_type == "texture_blit",
+		_ => true,
+	}
+}
+
+const MIN_RANGE_ARGUMENT_COUNT: usize = 2;
+const MAX_RANGE_ARGUMENT_COUNT: usize = 3;
+
+/// Godot's message for a hint with the wrong number of arguments.
+fn hint_argument_message(hint: &SyntaxNode, name: &str) -> Option<&'static str> {
+	let argument_count = child(hint, SyntaxKind::ArgList).map_or(0, |arguments| arguments.children().count());
+	match (name, argument_count) {
+		("hint_range", 0..MIN_RANGE_ARGUMENT_COUNT) => Some("Expected a ','."),
+		("hint_range", count) if count > MAX_RANGE_ARGUMENT_COUNT => Some("Expected a ')'."),
+		("hint_enum", 0) => Some("Expected a string constant."),
+		_ => None,
+	}
+}
+
+/// Whether a declaration has an array size with nothing in it, as in `float values[]`.
+fn has_empty_array_size(declaration: &SyntaxNode) -> bool {
+	declaration
+		.descendants()
+		.any(|node| node.kind() == SyntaxKind::ArraySize && node.first_child().is_none())
+}
+
 impl<'t> Analyzer<'t> {
 	pub(super) fn modes(&mut self, declaration: &SyntaxNode<'t>, is_stencil: bool) {
 		let Some(shader_type) = self.maybe_shader_type else {
@@ -73,10 +122,18 @@ impl<'t> Analyzer<'t> {
 			("render", shader_type.render_modes)
 		};
 
+		let mut maybe_reference: Option<&str> = None;
 		for token in list.children_with_tokens().filter_map(SyntaxElement::into_token) {
 			match token.kind() {
 				SyntaxKind::Ident => self.mode(&token, kind_name, modes, is_stencil),
 				SyntaxKind::IntNumber if is_stencil => {
+					if let Some(previous) = maybe_reference.replace(token.text()) {
+						self.report(
+							Check::InvalidRenderMode,
+							format!("Duplicated stencil mode reference value: '{previous}'."),
+							token.text_range(),
+						);
+					}
 					let is_too_large = token
 						.text()
 						.parse::<u64>()
@@ -148,6 +205,7 @@ impl<'t> Analyzer<'t> {
 		};
 
 		let is_instance = has_token(declaration, SyntaxKind::InstanceKw);
+		self.check_uniform_type(declaration, &name, &ty);
 		if let Some(hints) = child(declaration, SyntaxKind::HintList) {
 			self.hints(&hints, &ty);
 		}
@@ -172,6 +230,46 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
+	/// Reports a uniform whose type or scope Godot doesn't support.
+	fn check_uniform_type(&mut self, declaration: &SyntaxNode<'t>, name: &SyntaxToken<'t>, ty: &Ty) {
+		let range = name.text_range();
+		let is_instance = has_token(declaration, SyntaxKind::InstanceKw);
+		let is_global = has_token(declaration, SyntaxKind::GlobalKw);
+		if is_instance
+			&& let Some(shader_type) = self.maybe_shader_type
+			&& !matches!(shader_type.name, "spatial" | "canvas_item")
+		{
+			self.report(
+				Check::InvalidDeclaration,
+				format!(
+					"Uniform instances are not yet implemented for '{}' shaders.",
+					shader_type.name
+				),
+				range,
+			);
+		}
+
+		let maybe_message = match (&ty.base, ty.maybe_array) {
+			(Base::Struct(_), _) => Some("The 'struct' data type is not supported for uniforms."),
+			(Base::Data(DataType::Void), _) => Some("The 'void' data type is not allowed here."),
+			(Base::Data(data_type), _) if is_instance && data_type.is_sampler() => {
+				Some("The 'instance' qualifier is not supported for sampler types.")
+			}
+			(Base::Data(data_type), _) if is_instance && data_type.is_matrix() => {
+				Some("The 'instance' qualifier is not supported for matrix types.")
+			}
+			(_, Some(_)) if is_global => Some("The 'global' qualifier is not supported for uniform arrays."),
+			(_, Some(_)) if is_instance => Some("The 'instance' qualifier is not supported for uniform arrays."),
+			(_, Some(ArraySize::Unknown)) if has_empty_array_size(declaration) => {
+				Some("Unknown array size is forbidden in that context.")
+			}
+			_ => None,
+		};
+		if let Some(message) = maybe_message {
+			self.report(Check::InvalidDeclaration, message, range);
+		}
+	}
+
 	fn uniform_default(&mut self, declaration: &SyntaxNode<'t>, ty: &Ty) {
 		if ty.maybe_array.is_some() && has_token(declaration, SyntaxKind::Eq) {
 			self.report(
@@ -192,7 +290,7 @@ impl<'t> Analyzer<'t> {
 
 		let value = self.expression(&value_node);
 		let is_sampler = ty.maybe_data().is_some_and(DataType::is_sampler);
-		if !is_sampler && !value.fits(ty) {
+		if is_sampler || !value.fits(ty) {
 			self.report(
 				Check::TypeMismatch,
 				format!("Can't convert constant to '{ty}'."),
@@ -235,6 +333,10 @@ impl<'t> Analyzer<'t> {
 
 	fn hints(&mut self, hints: &SyntaxNode<'t>, ty: &Ty) {
 		let mut seen_hints: Vec<String> = Vec::new();
+		// A uniform has one hint, one filter mode and one repeat mode.
+		let mut maybe_hint: Option<&str> = None;
+		let mut maybe_filter: Option<&str> = None;
+		let mut maybe_repeat: Option<&str> = None;
 		let maybe_data_type = match ty.base {
 			Base::Data(data_type) => Some(data_type),
 			_ => None,
@@ -269,7 +371,51 @@ impl<'t> Analyzer<'t> {
 			if text == "instance_index" {
 				self.instance_index(&hint);
 			}
+			if let Some(message) = hint_argument_message(&hint, text) {
+				self.report(Check::InvalidHint, message, range);
+			}
 			seen_hints.push(text.to_owned());
+
+			let is_sampler = maybe_data_type.is_some_and(DataType::is_sampler);
+			let maybe_slot = match hint_slot(text, is_sampler) {
+				Some(HintSlot::Hint) => {
+					// `color_conversion_disabled` takes over from the `source_color` it follows.
+					if text == "color_conversion_disabled" && maybe_hint == Some("source_color") {
+						maybe_hint = None;
+					}
+					Some(("hint", &mut maybe_hint))
+				}
+				Some(HintSlot::Filter) => Some(("filter mode", &mut maybe_filter)),
+				Some(HintSlot::Repeat) => Some(("repeat mode", &mut maybe_repeat)),
+				None => None,
+			};
+			if let Some((slot_name, slot)) = maybe_slot {
+				if let Some(previous) = *slot {
+					self.report(
+						Check::InvalidHint,
+						format!(
+							"Redefinition of {slot_name}: '{text}'. The {slot_name} has already been set to '{previous}'."
+						),
+						range,
+					);
+					continue;
+				}
+				*slot = Some(text);
+			}
+			if let Some(shader_type) = self.maybe_shader_type
+				&& !hint_supports_shader_type(text, shader_type.name)
+			{
+				let hint_name = if text.starts_with("hint_blit_source") {
+					"hint_blit_source"
+				} else {
+					text
+				};
+				self.report(
+					Check::InvalidHint,
+					format!("'{hint_name}' is not supported in '{}' shaders.", shader_type.name),
+					range,
+				);
+			}
 
 			let Some(data_type) = maybe_data_type else {
 				continue;
@@ -324,6 +470,29 @@ impl<'t> Analyzer<'t> {
 		};
 
 		let is_flat = has_token(declaration, SyntaxKind::FlatKw);
+		let has_interpolation = is_flat || has_token(declaration, SyntaxKind::SmoothKw);
+		if let Some(shader_type) = self.maybe_shader_type
+			&& matches!(shader_type.name, "particles" | "sky" | "fog")
+		{
+			self.report(
+				Check::InvalidDeclaration,
+				format!("Varyings cannot be used in '{}' shaders.", shader_type.name),
+				declaration.text_range(),
+			);
+		}
+		let maybe_message = match &ty.base {
+			Base::Struct(_) => Some("The 'struct' data type is not allowed here."),
+			Base::Data(DataType::Void) => Some("The 'void' data type is not allowed here."),
+			Base::Data(data_type) if data_type.is_sampler() => Some("Invalid data type for varying."),
+			Base::Data(data_type) if has_interpolation && data_type.scalar() == Some(DataType::Bool) => {
+				Some("Interpolation modifiers cannot be used with boolean types.")
+			}
+			_ => None,
+		};
+		if let Some(message) = maybe_message {
+			self.report(Check::InvalidDeclaration, message, name.text_range());
+		}
+
 		if let Base::Data(data_type) = ty.base
 			&& is_integer_varying(data_type)
 			&& !is_flat
@@ -352,13 +521,21 @@ impl<'t> Analyzer<'t> {
 			return;
 		};
 
-		let mut fields = Vec::new();
+		let mut fields: Vec<(&'t str, Ty)> = Vec::new();
 		for field in definition
 			.children()
 			.filter(|candidate| candidate.kind() == SyntaxKind::StructField)
 		{
+			self.check_sized(&field);
 			let element_ty = child(&field, SyntaxKind::TypeRef)
 				.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
+			if let Some(data_type) = element_ty.maybe_data().filter(|data_type| data_type.is_sampler()) {
+				self.report(
+					Check::InvalidDeclaration,
+					format!("A '{}' data type is not allowed here.", data_type.name()),
+					field.text_range(),
+				);
+			}
 			for declarator in field
 				.children()
 				.filter(|candidate| candidate.kind() == SyntaxKind::Declarator)
@@ -366,6 +543,20 @@ impl<'t> Analyzer<'t> {
 				let Some(field_name) = first_token(&declarator, SyntaxKind::Ident) else {
 					continue;
 				};
+				if has_token(&declarator, SyntaxKind::Eq) {
+					self.report(
+						Check::InvalidDeclaration,
+						"Struct members cannot have a default value.",
+						declarator.text_range(),
+					);
+				}
+				if fields.iter().any(|(existing, _)| *existing == field_name.text()) {
+					self.report(
+						Check::Redefinition,
+						format!("Redefinition of '{}'.", field_name.text()),
+						field_name.text_range(),
+					);
+				}
 				let ty = match child(&declarator, SyntaxKind::ArraySize) {
 					Some(size) => {
 						let array_size = self.array_size(&size);
@@ -377,6 +568,13 @@ impl<'t> Analyzer<'t> {
 			}
 		}
 
+		if fields.is_empty() {
+			self.report(
+				Check::InvalidDeclaration,
+				"Empty structs are not allowed.",
+				name.text_range(),
+			);
+		}
 		if self.check_struct_name(&name) {
 			self.structs.insert(name.text(), Rc::new(fields));
 		}
@@ -386,8 +584,10 @@ impl<'t> Analyzer<'t> {
 		let Some(name) = first_token(definition, SyntaxKind::Ident) else {
 			return;
 		};
-		let return_ty = child(definition, SyntaxKind::TypeRef)
-			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
+		let return_ty = child(definition, SyntaxKind::TypeRef).map_or(Ty::UNKNOWN, |type_reference| {
+			self.check_sized(&type_reference);
+			self.type_reference(&type_reference)
+		});
 
 		let parameter_nodes: Vec<SyntaxNode<'t>> = child(definition, SyntaxKind::ParamList).map_or_default(|list| {
 			list.children()
@@ -452,6 +652,7 @@ impl<'t> Analyzer<'t> {
 	}
 
 	fn parameter(&mut self, parameter: &SyntaxNode<'t>) -> (Parameter, Option<SyntaxToken<'t>>, bool) {
+		self.check_sized(parameter);
 		let element_ty = child(parameter, SyntaxKind::TypeRef)
 			.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
 		let ty = match child(parameter, SyntaxKind::ArraySize) {
@@ -469,9 +670,26 @@ impl<'t> Analyzer<'t> {
 			Qualifier::In
 		};
 
+		let maybe_name = first_token(parameter, SyntaxKind::Ident);
+		if maybe_name.is_none() {
+			self.report(
+				Check::InvalidDeclaration,
+				"Expected an identifier for argument name.",
+				parameter.text_range(),
+			);
+		}
+		let is_opaque_output = qualifier != Qualifier::In && ty.maybe_data().is_some_and(DataType::is_sampler);
+		if is_opaque_output {
+			self.report(
+				Check::InvalidDeclaration,
+				"Opaque types cannot be output parameters.",
+				parameter.text_range(),
+			);
+		}
+
 		(
 			Parameter { ty, qualifier },
-			first_token(parameter, SyntaxKind::Ident),
+			maybe_name,
 			has_token(parameter, SyntaxKind::ConstKw),
 		)
 	}
@@ -489,7 +707,12 @@ impl<'t> Analyzer<'t> {
 						.all(|(first, second)| first.ty == second.ty)
 			})
 		});
-		let is_taken = self.globals.contains_key(text) || self.structs.contains_key(text) || is_same_overload;
+		let is_taken = self.globals.contains_key(text)
+			|| self.structs.contains_key(text)
+			|| is_same_overload
+			|| is_builtin_function(text)
+			|| self.is_any_builtin_variable(text);
+		self.check_reserved_name(name);
 		if is_taken {
 			self.report(
 				Check::Redefinition,

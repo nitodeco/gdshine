@@ -168,6 +168,8 @@ struct Analyzer<'t> {
 	scope_starts: Vec<usize>,
 	maybe_function: Option<FunctionContext<'t>>,
 	loop_depth: usize,
+	/// How many loops a `continue` can reach.
+	continue_depth: usize,
 	switch_depth: usize,
 	/// Render and stencil modes set so far: whether it is a stencil mode, the mode, and the text that set it.
 	defined_modes: Vec<(bool, &'static str, String)>,
@@ -200,6 +202,7 @@ impl<'t> Analyzer<'t> {
 			scope_starts: Vec::new(),
 			maybe_function: None,
 			loop_depth: 0,
+			continue_depth: 0,
 			switch_depth: 0,
 			defined_modes: Vec::new(),
 			uniform_buffer_size: 0,
@@ -242,6 +245,18 @@ impl<'t> Analyzer<'t> {
 				);
 			}
 			None => {}
+		}
+
+		for repeated in root
+			.children()
+			.filter(|child| child.kind() == SyntaxKind::ShaderTypeDecl)
+			.skip(1)
+		{
+			self.report(
+				Check::InvalidShaderType,
+				"Shader type is already defined.",
+				repeated.text_range(),
+			);
 		}
 
 		self.update_visible_stages();
@@ -370,8 +385,20 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
+	/// Reports a name that is a word of the language, such as a type or a hint.
+	fn check_reserved_name(&mut self, name: &SyntaxToken<'t>) {
+		if builtins::is_reserved_word(name.text()) {
+			self.report(
+				Check::InvalidDeclaration,
+				format!("'{}' is a reserved word and can't be used as a name.", name.text()),
+				name.text_range(),
+			);
+		}
+	}
+
 	/// Declares a local variable or parameter, reporting a clash with the current scope, a global or a built-in.
 	fn declare_local(&mut self, name: &SyntaxToken<'t>, local: Local) {
+		self.check_reserved_name(name);
 		let text = name.text();
 		let maybe_scope_start = self.scope_starts.last().copied();
 		let is_in_current_scope = maybe_scope_start
@@ -399,6 +426,7 @@ impl<'t> Analyzer<'t> {
 	/// Reports a global name that is already taken by another global, struct, function or built-in. Godot lets
 	/// uniforms and varyings share a name with a struct.
 	fn check_global_name(&mut self, name: &SyntaxToken<'t>, kind: GlobalKind) -> bool {
+		self.check_reserved_name(name);
 		let text = name.text();
 		let is_taken = self.globals.contains_key(text)
 			|| (kind == GlobalKind::Constant && self.structs.contains_key(text))
@@ -417,6 +445,7 @@ impl<'t> Analyzer<'t> {
 
 	/// Reports a struct name that is already taken by another struct, a function or a constant.
 	fn check_struct_name(&mut self, name: &SyntaxToken<'t>) -> bool {
+		self.check_reserved_name(name);
 		let text = name.text();
 		let is_taken = self.structs.contains_key(text)
 			|| self.functions.contains_key(text)
@@ -479,8 +508,8 @@ impl<'t> Analyzer<'t> {
 			.maybe_literal
 			.and_then(Literal::as_integer)
 			.or_else(|| self.constant_integer(&expression));
-		match maybe_length.and_then(|length| u32::try_from(length).ok()) {
-			Some(length) if length > 0 => ty::ArraySize::Known(length),
+		match maybe_length.map(u32::try_from) {
+			Some(Ok(length)) if length > 0 => ty::ArraySize::Known(length),
 			Some(_) => {
 				self.report_array_size(&expression);
 				ty::ArraySize::Unknown
@@ -488,11 +517,29 @@ impl<'t> Analyzer<'t> {
 			None => {
 				let is_variable = expression.kind() == SyntaxKind::NameRef
 					&& matches!(value.access, Access::Variable | Access::Uniform);
-				if is_variable {
+				let is_integer = value
+					.ty
+					.maybe_data()
+					.is_none_or(|data_type| matches!(data_type, DataType::Int | DataType::Uint));
+				if is_variable || !is_integer || value.ty.maybe_array.is_some() {
 					self.report_array_size(&expression);
 				}
 				ty::ArraySize::Unknown
 			}
+		}
+	}
+
+	/// Reports `[]` where Godot needs to know the size, such as on a parameter.
+	fn check_sized(&mut self, declaration: &SyntaxNode<'t>) {
+		let maybe_empty_size = declaration
+			.descendants()
+			.find(|node| node.kind() == SyntaxKind::ArraySize && node.first_child().is_none());
+		if let Some(size) = maybe_empty_size {
+			self.report(
+				Check::InvalidDeclaration,
+				"Unknown array size is forbidden in that context.",
+				size.text_range(),
+			);
 		}
 	}
 

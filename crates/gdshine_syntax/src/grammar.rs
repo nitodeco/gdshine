@@ -333,6 +333,9 @@ fn initializer(parser: &mut Parser) {
 			initializer(parser);
 			if !parser.at(RBrace) {
 				parser.expect(Comma);
+				if parser.at(RBrace) {
+					parser.error("expected an expression");
+				}
 			}
 		} else if parser.at(Semicolon) {
 			break;

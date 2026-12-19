@@ -60,6 +60,19 @@ fn parse_literal(token: &SyntaxToken) -> Option<Literal> {
 	}
 }
 
+/// Whether a token is a hexadecimal number without digits or with more than 32 bits.
+fn is_invalid_hexadecimal(token: &SyntaxToken) -> bool {
+	if token.kind() != SyntaxKind::IntNumber {
+		return false;
+	}
+
+	let digits = token.text().trim_end_matches(['u', 'U']);
+	digits
+		.strip_prefix("0x")
+		.or_else(|| digits.strip_prefix("0X"))
+		.is_some_and(|hex_digits| u32::from_str_radix(hex_digits, 16).is_err())
+}
+
 /// The type a swizzle such as `.xy` gives on a vector, or Godot's message for an invalid one.
 fn swizzle(data_type: DataType, text: &str) -> Result<DataType, String> {
 	let invalid_member = || format!("Invalid member for '{}' expression: '.{text}'.", data_type.name());
@@ -155,6 +168,13 @@ impl<'t> Analyzer<'t> {
 	pub(super) fn expression(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let value = match node.kind() {
 			SyntaxKind::Literal => {
+				if node.first_token().is_some_and(|token| is_invalid_hexadecimal(&token)) {
+					self.report(
+						Check::TypeMismatch,
+						"Invalid (hexadecimal) numeric constant.",
+						node.text_range(),
+					);
+				}
 				node.first_token()
 					.and_then(|token| parse_literal(&token))
 					.map_or(Value::UNKNOWN, |literal| Value {
@@ -701,7 +721,23 @@ impl<'t> Analyzer<'t> {
 			return self.builtin_call(call, text, arguments, argument_nodes);
 		}
 		if let Some(fields) = self.structs.get(text).cloned() {
-			return self.struct_constructor(text, &fields, arguments, argument_nodes);
+			return self.struct_constructor(call, text, &fields, arguments, argument_nodes);
+		}
+
+		let is_processor = self.maybe_shader_type.is_some_and(|shader_type| {
+			shader_type
+				.stages
+				.iter()
+				.any(|stage| stage.is_main && stage.name == text)
+		});
+		if is_processor {
+			self.report(
+				Check::InvalidCall,
+				format!("Function '{text}' can't be called from source code."),
+				call.text_range(),
+			);
+
+			return Value::UNKNOWN;
 		}
 
 		let maybe_overloads = self.functions.get(text).cloned();
@@ -833,6 +869,7 @@ impl<'t> Analyzer<'t> {
 
 	fn struct_constructor(
 		&mut self,
+		call: &SyntaxNode<'t>,
 		name: &str,
 		fields: &[(&str, Ty)],
 		arguments: &[Value],
@@ -848,6 +885,20 @@ impl<'t> Analyzer<'t> {
 					);
 				}
 			}
+		} else {
+			let range = match (argument_nodes.first(), argument_nodes.last()) {
+				(Some(first), Some(last)) => first.text_range().cover(last.text_range()),
+				_ => call.text_range(),
+			};
+			self.report(
+				Check::InvalidCall,
+				format!(
+					"Expected {} arguments for the '{name}' constructor, found {}.",
+					fields.len(),
+					arguments.len()
+				),
+				range,
+			);
 		}
 
 		Value::expression(Ty {

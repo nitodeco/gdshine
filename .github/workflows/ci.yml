@@ -17,7 +17,7 @@ env:
 
 jobs:
   check:
-    name: Lint, format and build
+    name: Lint, format, build and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,3 +35,6 @@ jobs:
 
       - name: Build
         run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked

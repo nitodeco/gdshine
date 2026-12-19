@@ -1,9 +1,21 @@
-import { existsSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionContext, commands, window, workspace } from "vscode";
 import { LanguageClient, type LanguageClientOptions, type ServerOptions } from "vscode-languageclient/node";
 
-const BINARY_NAME = process.platform === "win32" ? "gdshine.exe" : "gdshine";
+const IS_WINDOWS = process.platform === "win32";
+const BINARY_NAME = IS_WINDOWS ? "gdshine.exe" : "gdshine";
+const EXECUTABLE_MODE = 0o755;
+
+const isExecutable = (path: string): boolean => {
+	try {
+		accessSync(path, constants.X_OK);
+
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 const clientHolder: { maybeClient: LanguageClient | undefined } = { maybeClient: undefined };
 
@@ -16,7 +28,15 @@ const getBinaryPath = (context: ExtensionContext): string => {
 
 	const bundledPath = join(context.extensionPath, "bin", BINARY_NAME);
 
-	return existsSync(bundledPath) ? bundledPath : BINARY_NAME;
+	if (!existsSync(bundledPath)) {
+		return BINARY_NAME;
+	}
+
+	if (!IS_WINDOWS && !isExecutable(bundledPath)) {
+		chmodSync(bundledPath, EXECUTABLE_MODE);
+	}
+
+	return bundledPath;
 };
 
 const startClient = async (context: ExtensionContext): Promise<void> => {

@@ -36,3 +36,7 @@ fn main() -> ExitCode {
 		Command::Format(arguments) => format::run(&arguments),
 	}
 }
+
+#[cfg(test)]
+#[path = "fuzz.test.rs"]
+mod fuzz_tests;

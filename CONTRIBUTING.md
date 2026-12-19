@@ -97,6 +97,21 @@ For bugs, the tests should cover the functionality that was previously broken. I
 
 Feel free to contribute standalone pull requests to add new tests or improve existing tests as well.
 
+### Test against Godot and random input
+
+Compile checks must agree with Godot. [`scripts/compare_with_godot.py`](scripts/compare_with_godot.py) compiles shaders with a Godot binary and lists the shaders where gdshine and Godot disagree, and [`scripts/mutate_shaders.py`](scripts/mutate_shaders.py) makes broken copies of shaders to compare on:
+
+```bash
+scripts/mutate_shaders.py /tmp/mutants path/to/godot/project
+scripts/compare_with_godot.py --godot path/to/godot --verbose path/to/godot/project /tmp/mutants
+```
+
+`cargo test` also runs a fuzz test that feeds randomly changed shaders through the parser, linter and formatter. Run it longer with other inputs when you change any of them:
+
+```bash
+GDSHINE_FUZZ_ROUNDS=4000 GDSHINE_FUZZ_SEED=7 cargo test --release -p gdshine fuzz
+```
+
 ## Communicating with developers
 
 To communicate with developers (e.g. to discuss a feature you want to implement or a bug you want to fix), use the [issue tracker](https://github.com/nitodeco/gdshine/issues). If there is an existing issue about a topic you want to discuss, you can participate directly. If not, you can open a new issue. Please mind the guidelines outlined above for bug reporting.

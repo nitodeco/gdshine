@@ -45,3 +45,21 @@ fn normalizes_floats() {
 	assert_eq!(printer::token_text(SyntaxKind::FloatNumber, "1.25"), "1.25");
 	assert_eq!(printer::token_text(SyntaxKind::FloatNumber, "1e5"), "1e5");
 }
+
+#[test]
+fn keeps_operators_that_would_merge_apart() {
+	let text = "void f() {\n\tx = a + + -b;\n\ty = - -c;\n\tz = + ++d;\n}\n";
+
+	assert_eq!(
+		format(text),
+		Ok("void f() {\n\tx = a + +-b;\n\ty = - -c;\n\tz = + ++d;\n}\n".to_owned())
+	);
+}
+
+#[test]
+fn keeps_space_between_integer_and_member() {
+	assert_eq!(
+		format("void f() {\n\tx = 2 .y;\n}\n"),
+		Ok("void f() {\n\tx = 2 .y;\n}\n".to_owned())
+	);
+}

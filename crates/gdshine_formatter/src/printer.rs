@@ -464,6 +464,10 @@ impl<'a> Printer<'a> {
 			return false;
 		};
 
+		if would_merge(previous.kind, kind) {
+			return true;
+		}
+
 		let is_previous_prefix_operator =
 			previous.parent_kind == SyntaxKind::PrefixExpr && previous.kind != SyntaxKind::LParen;
 		if matches!(
@@ -479,8 +483,9 @@ impl<'a> Printer<'a> {
 			| SyntaxKind::RBracket
 			| SyntaxKind::LBracket
 			| SyntaxKind::Comma
-			| SyntaxKind::Semicolon
-			| SyntaxKind::Dot => false,
+			| SyntaxKind::Semicolon => false,
+			// `1 .x` would read as the float `1.` followed by `x` without the space.
+			SyntaxKind::Dot => previous.kind == SyntaxKind::IntNumber,
 			SyntaxKind::PlusPlus | SyntaxKind::MinusMinus => parent_kind != SyntaxKind::PostfixExpr,
 			SyntaxKind::LParen => !matches!(previous.kind, SyntaxKind::Ident | SyntaxKind::RBracket),
 			SyntaxKind::Colon => !matches!(parent_kind, SyntaxKind::CaseClause | SyntaxKind::DefaultClause),
@@ -488,6 +493,13 @@ impl<'a> Printer<'a> {
 			_ => !(previous.kind == SyntaxKind::LBrace && previous.parent_kind == SyntaxKind::InitList),
 		}
 	}
+}
+
+/// Whether two operators written without a space would read as a different operator, such as `+ +x` as `++x`.
+fn would_merge(previous: SyntaxKind, next: SyntaxKind) -> bool {
+	let is_plus = |kind| matches!(kind, SyntaxKind::Plus | SyntaxKind::PlusPlus);
+	let is_minus = |kind| matches!(kind, SyntaxKind::Minus | SyntaxKind::MinusMinus);
+	(is_plus(previous) && is_plus(next)) || (is_minus(previous) && is_minus(next))
 }
 
 /// Whether a line break the input has before a token is kept. Punctuation that ends a line moves up instead.

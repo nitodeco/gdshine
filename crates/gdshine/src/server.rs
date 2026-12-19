@@ -8,10 +8,10 @@ use gdshine_linter::{Diagnostic, IncludeResolver, Rule};
 use gdshine_syntax::{SyntaxError, TextRange, TextSize};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
-	DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Notification as _,
+	DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit, Notification as _,
 	PublishDiagnostics,
 };
-use lsp_types::request::{CodeActionRequest, Formatting, Request as _};
+use lsp_types::request::{CodeActionRequest, Formatting, Request as _, Shutdown};
 use lsp_types::{
 	CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
 	DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
@@ -37,7 +37,9 @@ pub fn run() -> ExitCode {
 	let joined = io_threads.join();
 
 	match (outcome, joined) {
-		(Ok(()), Ok(())) => ExitCode::SUCCESS,
+		(Ok(true), Ok(())) => ExitCode::SUCCESS,
+		// The protocol asks for this exit code when the client exits without shutting the server down first.
+		(Ok(false), Ok(())) => ExitCode::from(EXIT_CODE_FAILURE),
 		(Err(message), _) => {
 			anstream::eprintln!("error: {message}");
 			ExitCode::from(EXIT_CODE_ERROR)
@@ -49,8 +51,9 @@ pub fn run() -> ExitCode {
 	}
 }
 
-/// Initializes the connection and handles messages until shutdown.
-pub fn serve(connection: &Connection) -> Result<(), String> {
+/// Initializes the connection and handles messages until the client exits. Returns whether the client shut the server
+/// down first, as the protocol asks it to.
+pub fn serve(connection: &Connection) -> Result<bool, String> {
 	let (initialize_id, initialize_params) = connection.initialize_start().map_err(|error| error.to_string())?;
 	let params: InitializeParams = serde_json::from_value(initialize_params).map_err(|error| error.to_string())?;
 	let encoding = Encoding::negotiate(&params);
@@ -71,23 +74,29 @@ pub fn serve(connection: &Connection) -> Result<(), String> {
 		encoding,
 		documents: HashMap::new(),
 	};
+	let mut is_shut_down = false;
 	for message in &connection.receiver {
 		match message {
-			Message::Request(request) => {
-				if connection
-					.handle_shutdown(&request)
-					.map_err(|error| error.to_string())?
-				{
-					return Ok(());
-				}
-				server.handle_request(request);
+			Message::Request(request) if request.method == Shutdown::METHOD => {
+				is_shut_down = true;
+				server.send(Message::Response(Response::new_ok(request.id, serde_json::Value::Null)));
 			}
+			Message::Request(request) if is_shut_down => {
+				server.send(Message::Response(Response::new_err(
+					request.id,
+					ErrorCode::InvalidRequest as i32,
+					"the server is shut down".to_owned(),
+				)));
+			}
+			Message::Request(request) => server.handle_request(request),
+			Message::Notification(notification) if notification.method == Exit::METHOD => return Ok(is_shut_down),
+			Message::Notification(_) if is_shut_down => {}
 			Message::Notification(notification) => server.handle_notification(notification),
 			Message::Response(_) => {}
 		}
 	}
 
-	Ok(())
+	Ok(true)
 }
 
 fn capabilities(encoding: Encoding) -> ServerCapabilities {
@@ -246,6 +255,8 @@ struct Document {
 	text: String,
 	version: i32,
 	maybe_path: Option<PathBuf>,
+	/// Whether the document is an include file, which untitled documents can be too.
+	is_include: bool,
 	diagnostics: Vec<Diagnostic>,
 	published: Vec<lsp_types::Diagnostic>,
 }
@@ -296,12 +307,14 @@ impl Server<'_> {
 				};
 				let document = params.text_document;
 				let maybe_path = path_from_uri(document.uri.as_str());
+				let is_include = includes::is_include(Path::new(document.uri.path().as_str()));
 				self.documents.insert(
 					document.uri,
 					Document {
 						text: document.text,
 						version: document.version,
 						maybe_path,
+						is_include,
 						diagnostics: Vec::new(),
 						published: Vec::new(),
 					},
@@ -353,7 +366,7 @@ impl Server<'_> {
 			};
 			let (syntax_errors, diagnostics) = check_text(
 				&includes::shader_name(&path),
-				includes::is_include(&path),
+				document.is_include,
 				&document.text,
 				&config.enabled_rules(),
 				&resolver,
@@ -439,7 +452,7 @@ impl Server<'_> {
 			};
 			let (fixed, _) = fix_text(
 				&includes::shader_name(&path),
-				includes::is_include(&path),
+				document.is_include,
 				&document.text,
 				&config.enabled_rules(),
 				&resolver,

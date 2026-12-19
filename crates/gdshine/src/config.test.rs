@@ -32,3 +32,10 @@ fn finds_unknown_rules() {
 
 	assert_eq!(config.unknown_rule(), Some("no-such-rule"));
 }
+
+#[test]
+fn reads_extensions_written_with_dot() {
+	let config = parse(r#"extensions = [".clsl", "clslinc"]"#).expect("config is valid");
+
+	assert_eq!(config.extensions, ["clsl", "clslinc"]);
+}

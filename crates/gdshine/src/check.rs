@@ -36,6 +36,8 @@ struct FileReport {
 	output: String,
 	problem_count: usize,
 	fixed_count: usize,
+	/// Whether the file could not be read or written, so it was not checked.
+	is_unchecked: bool,
 }
 
 /// How to check the files of one run.
@@ -98,6 +100,7 @@ fn file_error(context: &CheckContext, path: &Path, message: &str) -> FileReport 
 		output: render_file_error(context.output_format, path, message),
 		problem_count: 1,
 		fixed_count: 0,
+		is_unchecked: true,
 	}
 }
 
@@ -134,6 +137,7 @@ fn check_file(context: &CheckContext, file: &ShaderFile) -> FileReport {
 		output: render(context.output_format, path, &source, problems),
 		problem_count: syntax_errors.len() + diagnostics.len(),
 		fixed_count,
+		is_unchecked: false,
 	}
 }
 
@@ -161,6 +165,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 	let failing_file_count = results.iter().filter(|(_, report)| report.problem_count > 0).count();
 	let problem_count: usize = results.iter().map(|(_, report)| report.problem_count).sum();
 	let fixed_count: usize = results.iter().map(|(_, report)| report.fixed_count).sum();
+	let has_unchecked_files = results.iter().any(|(_, report)| report.is_unchecked);
 
 	let mut output: String = results.into_iter().map(|(_, report)| report.output).collect();
 	if fixed_count > 0 {
@@ -191,7 +196,7 @@ pub fn run(arguments: &CheckArgs) -> ExitCode {
 		anstream::eprintln!("error: {error}");
 	}
 
-	if !errors.is_empty() {
+	if has_unchecked_files || !errors.is_empty() {
 		ExitCode::from(EXIT_CODE_ERROR)
 	} else if problem_count > 0 {
 		ExitCode::from(EXIT_CODE_FAILURE)

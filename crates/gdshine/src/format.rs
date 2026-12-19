@@ -31,6 +31,8 @@ enum FormatOutcome {
 	/// The shader is valid, but only parses after preprocessing.
 	Skipped,
 	Failed(String),
+	/// The file could not be read or written.
+	Unreachable(String),
 }
 
 pub fn run(arguments: &FormatArgs) -> ExitCode {
@@ -56,6 +58,7 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 	let mut changed_count = 0_usize;
 	let mut skipped_count = 0_usize;
 	let mut failed_count = 0_usize;
+	let mut has_unreachable_files = false;
 	for (path, outcome) in &outcomes {
 		match outcome {
 			FormatOutcome::Unchanged => {}
@@ -75,6 +78,11 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 			}
 			FormatOutcome::Failed(message) => {
 				failed_count += 1;
+				output.push_str(message);
+			}
+			FormatOutcome::Unreachable(message) => {
+				failed_count += 1;
+				has_unreachable_files = true;
 				output.push_str(message);
 			}
 		}
@@ -109,7 +117,7 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 	}
 
 	let has_failed = failed_count > 0 || (arguments.check && changed_count > 0);
-	if !errors.is_empty() {
+	if has_unreachable_files || !errors.is_empty() {
 		ExitCode::from(EXIT_CODE_ERROR)
 	} else if has_failed {
 		ExitCode::from(EXIT_CODE_FAILURE)
@@ -172,7 +180,9 @@ fn format_file(file: &ShaderFile, is_check_only: bool, includes: &CachedIncludes
 	let path = file.path.as_path();
 	let source = match fs::read_to_string(path) {
 		Ok(source) => source,
-		Err(error) => return FormatOutcome::Failed(format!("error: could not read {}: {error}\n\n", path.display())),
+		Err(error) => {
+			return FormatOutcome::Unreachable(format!("error: could not read {}: {error}\n\n", path.display()));
+		}
 	};
 
 	match gdshine_formatter::format(&source) {
@@ -184,7 +194,9 @@ fn format_file(file: &ShaderFile, is_check_only: bool, includes: &CachedIncludes
 
 			match fs::write(path, formatted) {
 				Ok(()) => FormatOutcome::Changed,
-				Err(error) => FormatOutcome::Failed(format!("error: could not write {}: {error}\n\n", path.display())),
+				Err(error) => {
+					FormatOutcome::Unreachable(format!("error: could not write {}: {error}\n\n", path.display()))
+				}
 			}
 		}
 		Err(FormatError::Syntax(_)) => {

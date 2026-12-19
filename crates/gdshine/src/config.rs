@@ -105,8 +105,16 @@ pub fn load(directory: &Path) -> Result<Config, ConfigError> {
 	Ok(config)
 }
 
+/// Parses a `gdshine.toml`. Extensions can be written with or without their dot.
 pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
-	toml::from_str(text)
+	let mut config: Config = toml::from_str(text)?;
+	for extension in &mut config.extensions {
+		if let Some(without_dot) = extension.strip_prefix('.') {
+			*extension = without_dot.to_owned();
+		}
+	}
+
+	Ok(config)
 }
 
 #[cfg(test)]

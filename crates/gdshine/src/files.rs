@@ -127,7 +127,7 @@ impl Workspace {
 				Root::Directory(directory) => {
 					// Symbolic links are not followed, so every file's canonical path is under the directory's.
 					let canonical_directory = canonical_or_given(directory);
-					for entry in ignore::WalkBuilder::new(directory).build() {
+					for entry in ignore::WalkBuilder::new(directory).require_git(false).build() {
 						let entry = match entry {
 							Ok(entry) => entry,
 							Err(error) => {
@@ -158,7 +158,12 @@ impl Workspace {
 	fn has_shader_extension(&self, path: &Path) -> bool {
 		path.extension()
 			.and_then(|extension| extension.to_str())
-			.is_some_and(|extension| self.config.extensions.iter().any(|candidate| candidate == extension))
+			.is_some_and(|extension| {
+				self.config
+					.extensions
+					.iter()
+					.any(|candidate| candidate.eq_ignore_ascii_case(extension))
+			})
 	}
 }
 

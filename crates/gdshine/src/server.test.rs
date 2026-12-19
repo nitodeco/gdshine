@@ -82,7 +82,7 @@ impl Client {
 	}
 }
 
-fn start() -> (Client, thread::JoinHandle<Result<(), String>>) {
+fn start() -> (Client, thread::JoinHandle<Result<bool, String>>) {
 	let (server_connection, client_connection) = Connection::memory();
 	let handle = thread::spawn(move || serve(&server_connection));
 	let mut client = Client {
@@ -98,10 +98,10 @@ fn start() -> (Client, thread::JoinHandle<Result<(), String>>) {
 	(client, handle)
 }
 
-fn stop(mut client: Client, handle: thread::JoinHandle<Result<(), String>>) {
+fn stop(mut client: Client, handle: thread::JoinHandle<Result<bool, String>>) {
 	client.request("shutdown", Value::Null);
 	client.notify("exit", Value::Null);
-	assert_eq!(handle.join().unwrap(), Ok(()));
+	assert_eq!(handle.join().unwrap(), Ok(true));
 }
 
 #[test]
@@ -161,4 +161,62 @@ fn checks_formats_and_fixes_open_documents() {
 	);
 
 	stop(client, handle);
+}
+
+#[test]
+fn checks_untitled_include_files_as_includes() {
+	let (client, handle) = start();
+	client.notify(
+		"textDocument/didOpen",
+		json!({ "textDocument": {
+			"uri": "untitled:noise.gdshaderinc",
+			"languageId": "gdshader",
+			"version": 1,
+			"text": "float noise(float seed) {\n\tint unused = 1;\n\treturn fract(seed);\n}\n",
+		} }),
+	);
+
+	let diagnostics = client.diagnostics();
+	let codes: Vec<&str> = diagnostics["diagnostics"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.filter_map(|diagnostic| diagnostic["code"].as_str())
+		.collect();
+	assert_eq!(codes, ["unused-variable"]);
+	stop(client, handle);
+}
+
+#[test]
+fn refuses_requests_after_shutdown() {
+	let (mut client, handle) = start();
+	client.request("shutdown", Value::Null);
+	let id = RequestId::from(99);
+	client
+		.connection
+		.sender
+		.send(Message::Request(Request::new(
+			id.clone(),
+			"textDocument/formatting".to_owned(),
+			json!({}),
+		)))
+		.unwrap();
+
+	let response = loop {
+		match client.connection.receiver.recv_timeout(RESPONSE_TIMEOUT).unwrap() {
+			Message::Response(response) if response.id == id => break response,
+			_ => {}
+		}
+	};
+	assert!(response.response_result.is_err());
+	client.notify("exit", Value::Null);
+	assert_eq!(handle.join().unwrap(), Ok(true));
+}
+
+#[test]
+fn reports_exit_without_shutdown() {
+	let (client, handle) = start();
+	client.notify("exit", Value::Null);
+
+	assert_eq!(handle.join().unwrap(), Ok(false));
 }

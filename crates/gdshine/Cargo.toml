@@ -1,0 +1,17 @@
+[package]
+name = "gdshine"
+description = "A fast linter and formatter for Godot's shading language"
+readme = "../../README.md"
+keywords = ["godot", "shader", "linter", "formatter"]
+categories = ["command-line-utilities", "development-tools"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap.workspace = true
+
+[lints]
+workspace = true

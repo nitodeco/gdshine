@@ -104,11 +104,36 @@ enum GlobalKind {
 	Constant,
 }
 
+/// Filter, repeat and special texture hints on a sampler uniform, used to check that a custom function's sampler
+/// parameter isn't called with incompatible textures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SamplerSettings {
+	filter: Option<&'static str>,
+	repeat: Option<&'static str>,
+	hint: Option<&'static str>,
+}
+
+/// What kind of texture was passed to a custom function's sampler parameter on an earlier call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SamplerCallArg {
+	Uniform(SamplerSettings),
+	Builtin(&'static str),
+}
+
+/// Which stage first assigned a varying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VaryingStage {
+	Unknown,
+	Vertex,
+	Fragment,
+}
+
 #[derive(Debug, Clone)]
 struct Global {
 	kind: GlobalKind,
 	ty: Ty,
 	maybe_literal: Option<Literal>,
+	sampler_settings: SamplerSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +168,8 @@ struct Parameter {
 struct Function {
 	return_ty: Ty,
 	parameters: Vec<Parameter>,
+	/// `discard` or fragment-only built-in functions used directly or transitively by this helper.
+	restricted_uses: Vec<(&'static str, TextRange)>,
 }
 
 /// The function whose body is being analyzed.
@@ -152,6 +179,8 @@ struct FunctionContext<'t> {
 	function: Function,
 	/// The stage, when the function is one Godot calls, such as `fragment`.
 	maybe_stage: Option<&'static StageInfo>,
+	/// `discard` or fragment-only built-in functions used while analyzing a helper function.
+	restricted_uses: Vec<(&'static str, TextRange)>,
 }
 
 struct Analyzer<'t> {
@@ -159,7 +188,11 @@ struct Analyzer<'t> {
 	maybe_shader_type: Option<&'static ShaderTypeInfo>,
 	structs: HashMap<&'t str, Rc<Vec<(&'t str, Ty)>>>,
 	globals: HashMap<&'t str, Global>,
+	varying_stages: HashMap<&'t str, VaryingStage>,
+	varying_slot_count: u32,
 	functions: HashMap<&'t str, Rc<Vec<Function>>>,
+	/// First sampler texture passed to `(function_name, overload_index, parameter_index)`.
+	sampler_call_args: HashMap<(&'t str, usize, usize), SamplerCallArg>,
 	/// The local variables in scope, innermost last.
 	locals: Vec<LocalEntry<'t>>,
 	/// The entry in `locals` each name refers to.
@@ -173,6 +206,8 @@ struct Analyzer<'t> {
 	switch_depth: usize,
 	/// Render and stencil modes set so far: whether it is a stencil mode, the mode, and the text that set it.
 	defined_modes: Vec<(bool, &'static str, String)>,
+	has_open_uniform_group: bool,
+	instance_uniform_count: usize,
 	uniform_buffer_size: u64,
 	maybe_uniform_buffer_exceeded_range: Option<TextRange>,
 	/// The stages whose built-ins the code being analyzed sees.
@@ -196,7 +231,10 @@ impl<'t> Analyzer<'t> {
 			maybe_shader_type: None,
 			structs: HashMap::default(),
 			globals: HashMap::default(),
+			varying_stages: HashMap::default(),
+			varying_slot_count: 0,
 			functions: HashMap::default(),
+			sampler_call_args: HashMap::default(),
 			locals: Vec::new(),
 			local_by_name: HashMap::default(),
 			scope_starts: Vec::new(),
@@ -205,6 +243,8 @@ impl<'t> Analyzer<'t> {
 			continue_depth: 0,
 			switch_depth: 0,
 			defined_modes: Vec::new(),
+			has_open_uniform_group: false,
+			instance_uniform_count: 0,
 			uniform_buffer_size: 0,
 			maybe_uniform_buffer_exceeded_range: None,
 			expression_types: Vec::new(),
@@ -264,6 +304,7 @@ impl<'t> Analyzer<'t> {
 			match item.kind() {
 				SyntaxKind::RenderModeDecl => self.modes(&item, false),
 				SyntaxKind::StencilModeDecl => self.modes(&item, true),
+				SyntaxKind::GroupUniformsDecl => self.group_uniforms(&item),
 				SyntaxKind::UniformDecl => self.uniform(&item),
 				SyntaxKind::VaryingDecl => self.varying(&item),
 				SyntaxKind::StructDef => self.struct_definition(&item),
@@ -330,6 +371,104 @@ impl<'t> Analyzer<'t> {
 				.find(|(stage, _)| std::ptr::eq(*stage, *visible_stage))
 				.map(|(_, variable)| *variable)
 		})
+	}
+
+	/// Whether `name` is a compile-time constant built-in such as `PI`, `TAU` or `E` (as opposed to read-only runtime
+	/// built-ins like `TIME` or `UV`).
+	fn is_compile_time_constant_builtin(&self, name: &str) -> bool {
+		let candidates = builtins::builtin_variables(name);
+		candidates.iter().any(|(stage, _)| {
+			stage.name == CONSTANTS_STAGE && self.visible_stages.iter().any(|s| std::ptr::eq(*s, *stage))
+		})
+	}
+
+	/// Reports precision modifiers (`lowp`, `mediump`, `highp`) on types Godot forbids them on: `bool`/`bvec*` and
+	/// structs.
+	fn check_precision(&mut self, node: &SyntaxNode<'t>, ty: &Ty, range: TextRange) {
+		if !has_precision(node) {
+			return;
+		}
+		match &ty.base {
+			ty::Base::Struct(_) => self.report(
+				Check::InvalidDeclaration,
+				"The precision modifier cannot be used on structs.",
+				range,
+			),
+			ty::Base::Data(data_type) if data_type.scalar() == Some(DataType::Bool) => self.report(
+				Check::InvalidDeclaration,
+				"The precision modifier cannot be used on boolean types.",
+				range,
+			),
+			_ => {}
+		}
+	}
+
+	/// Whether `node` is a constant expression as Godot defines it: literals, constants (`const` variables or `PI`/
+	/// `TAU`/`E`), and operators/constructors/calls over constant arguments.
+	fn is_constant_expression(&self, node: &SyntaxNode<'t>) -> bool {
+		match node.kind() {
+			SyntaxKind::ParenExpr | SyntaxKind::FieldExpr => node
+				.first_child()
+				.is_none_or(|inner| self.is_constant_expression(&inner)),
+			SyntaxKind::PrefixExpr | SyntaxKind::PostfixExpr => {
+				let is_mutating = node
+					.children_with_tokens()
+					.filter_map(SyntaxElement::into_token)
+					.any(|token| matches!(token.kind(), SyntaxKind::PlusPlus | SyntaxKind::MinusMinus));
+				!is_mutating
+					&& node
+						.first_child()
+						.is_none_or(|inner| self.is_constant_expression(&inner))
+			}
+			SyntaxKind::BinaryExpr => {
+				let is_assignment = node
+					.children_with_tokens()
+					.filter_map(SyntaxElement::into_token)
+					.any(|token| {
+						matches!(
+							token.kind(),
+							SyntaxKind::Eq
+								| SyntaxKind::PlusEq
+								| SyntaxKind::MinusEq
+								| SyntaxKind::StarEq
+								| SyntaxKind::SlashEq
+								| SyntaxKind::PercentEq
+								| SyntaxKind::ShlEq
+								| SyntaxKind::ShrEq
+								| SyntaxKind::AmpEq
+								| SyntaxKind::PipeEq
+								| SyntaxKind::CaretEq
+						)
+					});
+				!is_assignment && node.children().all(|child| self.is_constant_expression(&child))
+			}
+			SyntaxKind::TernaryExpr | SyntaxKind::IndexExpr | SyntaxKind::InitList => {
+				node.children().all(|child| self.is_constant_expression(&child))
+			}
+			SyntaxKind::CallExpr => child(node, SyntaxKind::ArgList)
+				.is_none_or(|arguments| arguments.children().all(|arg| self.is_constant_expression(&arg))),
+			SyntaxKind::NameRef => {
+				let Some(token) = node.first_token() else {
+					return true;
+				};
+				let text = token.text();
+				if let Some(local) = self.lookup_local(text) {
+					return local.access == Access::Constant;
+				}
+				if let Some(global) = self.globals.get(text) {
+					return global.kind == GlobalKind::Constant;
+				}
+				if self.is_compile_time_constant_builtin(text) {
+					return true;
+				}
+				if self.builtin_variable(text).is_some() {
+					return false;
+				}
+				// Don't report a secondary constantness error for an unknown name (already reported or hidden).
+				true
+			}
+			_ => true,
+		}
 	}
 
 	/// A stage function such as `texture_sdf`. Helper functions may be called from any stage, so they see them all.
@@ -586,6 +725,17 @@ fn first_token<'t>(node: &SyntaxNode<'t>, kind: SyntaxKind) -> Option<SyntaxToke
 
 fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
 	first_token(node, kind).is_some()
+}
+
+fn has_precision(node: &SyntaxNode) -> bool {
+	node.children_with_tokens()
+		.filter_map(SyntaxElement::into_token)
+		.any(|token| {
+			matches!(
+				token.kind(),
+				SyntaxKind::LowpKw | SyntaxKind::MediumpKw | SyntaxKind::HighpKw
+			)
+		})
 }
 
 fn child<'t>(node: &SyntaxNode<'t>, kind: SyntaxKind) -> Option<SyntaxNode<'t>> {

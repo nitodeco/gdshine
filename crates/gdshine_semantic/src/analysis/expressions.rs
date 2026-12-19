@@ -3,7 +3,9 @@
 use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::ty::{self, Access, ArraySize, Base, Literal, Ty, Value};
-use super::{Analyzer, Check, Function, GlobalKind, Qualifier, child, first_token, is_expression};
+use super::{
+	Analyzer, Check, Function, GlobalKind, Qualifier, SamplerCallArg, VaryingStage, child, first_token, is_expression,
+};
 use crate::builtins::{self, FRAGMENT_ONLY_FUNCTIONS};
 use crate::types::DataType;
 
@@ -164,6 +166,17 @@ fn unassignable_reason(target: &SyntaxNode) -> Option<&'static str> {
 	}
 }
 
+/// The variable token at the root of an lvalue such as `v`, `v.x`, or `v[0]`.
+fn root_name<'t>(target: &SyntaxNode<'t>) -> Option<SyntaxToken<'t>> {
+	match target.kind() {
+		SyntaxKind::NameRef => target.first_token(),
+		SyntaxKind::ParenExpr | SyntaxKind::FieldExpr | SyntaxKind::IndexExpr => {
+			target.first_child().and_then(|base| root_name(&base))
+		}
+		_ => None,
+	}
+}
+
 impl<'t> Analyzer<'t> {
 	pub(super) fn expression(&mut self, node: &SyntaxNode<'t>) -> Value {
 		let value = match node.kind() {
@@ -253,10 +266,19 @@ impl<'t> Analyzer<'t> {
 			};
 		}
 
-		let is_other_kind_of_name = DataType::from_name(text).is_some()
-			|| self.structs.contains_key(text)
-			|| self.functions.contains_key(text)
-			|| builtins::is_builtin_function(text);
+		if DataType::from_name(text).is_none()
+			&& !self.structs.contains_key(text)
+			&& (self.functions.contains_key(text) || builtins::is_builtin_function(text))
+		{
+			self.report(
+				Check::UndefinedName,
+				format!("Can't use function as identifier: '{text}'."),
+				token.text_range(),
+			);
+			return Value::UNKNOWN;
+		}
+
+		let is_other_kind_of_name = DataType::from_name(text).is_some() || self.structs.contains_key(text);
 		if !is_other_kind_of_name && self.reports_unknown_names() {
 			let message = if REMOVED_TEXTURES.contains(&text) {
 				let lower = text.to_lowercase();
@@ -286,7 +308,74 @@ impl<'t> Analyzer<'t> {
 			Access::Uniform if target.kind() != SyntaxKind::IndexExpr => {
 				self.report(Check::InvalidAssignment, "Assignment to uniform.", range);
 			}
-			Access::Uniform | Access::Variable | Access::Expression | Access::Unknown => {}
+			Access::Variable => self.check_varying_write(target),
+			Access::Uniform | Access::Expression | Access::Unknown => {}
+		}
+	}
+
+	/// Enforces Godot's rules on which processor functions may assign to a varying.
+	fn check_varying_write(&mut self, target: &SyntaxNode<'t>) {
+		let Some(name_token) = root_name(target) else {
+			return;
+		};
+		let name = name_token.text();
+		if self.lookup_local(name).is_some() {
+			return;
+		}
+		let Some(global) = self.globals.get(name) else {
+			return;
+		};
+		if global.kind != GlobalKind::Varying {
+			return;
+		}
+		let Some(current_fn) = self.maybe_function.as_ref().map(|context| context.name) else {
+			return;
+		};
+		let range = target.text_range();
+		if current_fn != "vertex" && current_fn != "fragment" {
+			self.report(
+				Check::InvalidAssignment,
+				format!("Varying may not be assigned in the '{current_fn}' function."),
+				range,
+			);
+			return;
+		}
+		let maybe_data = global.ty.maybe_data();
+		let stage = self.varying_stages.get(name).copied().unwrap_or(VaryingStage::Unknown);
+		match stage {
+			VaryingStage::Unknown => {
+				if current_fn == "vertex" {
+					if let Some(data_type) = maybe_data.filter(|data| data.scalar() == Some(DataType::Bool)) {
+						self.report(
+							Check::InvalidAssignment,
+							format!(
+								"Varying with '{}' data type may only be assigned in the 'fragment' function.",
+								data_type.name()
+							),
+							range,
+						);
+						return;
+					}
+					self.varying_stages.insert(name, VaryingStage::Vertex);
+				} else {
+					self.varying_stages.insert(name, VaryingStage::Fragment);
+				}
+			}
+			VaryingStage::Vertex if current_fn == "fragment" => {
+				self.report(
+					Check::InvalidAssignment,
+					"Varyings which assigned in 'vertex' function may not be reassigned in 'fragment' or 'light'.",
+					range,
+				);
+			}
+			VaryingStage::Fragment if current_fn == "vertex" => {
+				self.report(
+					Check::InvalidAssignment,
+					"Varyings which assigned in 'fragment' function may not be reassigned in 'vertex' or 'light'.",
+					range,
+				);
+			}
+			VaryingStage::Vertex | VaryingStage::Fragment => {}
 		}
 	}
 
@@ -505,7 +594,14 @@ impl<'t> Analyzer<'t> {
 				data_type.scalar().map_or(Ty::UNKNOWN, Ty::data),
 				Some(data_type.component_count() as u64),
 			),
-			_ => (Ty::UNKNOWN, None),
+			_ => {
+				self.report(
+					Check::InvalidIndex,
+					format!("An object of type '{}' can't be indexed.", base_value.ty),
+					node.text_range(),
+				);
+				(Ty::UNKNOWN, None)
+			}
 		};
 
 		if let (Some(length), Some((index_value, index))) = (maybe_length, &maybe_index)
@@ -774,6 +870,11 @@ impl<'t> Analyzer<'t> {
 					call.text_range(),
 				);
 			}
+			if let Some(context) = self.maybe_function.as_mut()
+				&& context.maybe_stage.is_none()
+			{
+				context.restricted_uses.push((stage_function.name, call.text_range()));
+			}
 			return Value::expression(Ty::data(stage_function.return_type));
 		}
 
@@ -852,16 +953,21 @@ impl<'t> Analyzer<'t> {
 			}
 		}
 
-		let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
-		if FRAGMENT_ONLY_FUNCTIONS.contains(&name)
-			&& let Some(stage) = maybe_stage
-			&& stage.name == VERTEX_STAGE
-		{
-			self.report(
-				Check::InvalidCall,
-				format!("'{name}' cannot be used within the '{VERTEX_STAGE}' processor function."),
-				call.text_range(),
-			);
+		if let Some(&fragment_only_name) = FRAGMENT_ONLY_FUNCTIONS.iter().find(|&&candidate| candidate == name) {
+			let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
+			if let Some(stage) = maybe_stage {
+				if stage.name == VERTEX_STAGE {
+					self.report(
+						Check::InvalidCall,
+						format!(
+							"'{fragment_only_name}' cannot be used within the '{VERTEX_STAGE}' processor function."
+						),
+						call.text_range(),
+					);
+				}
+			} else if let Some(context) = self.maybe_function.as_mut() {
+				context.restricted_uses.push((fragment_only_name, call.text_range()));
+			}
 		}
 
 		Value::expression(Ty::data(overload.return_type))
@@ -930,10 +1036,17 @@ impl<'t> Analyzer<'t> {
 
 		let maybe_match = overloads
 			.iter()
-			.find(|function| accepts(function, true))
-			.or_else(|| overloads.iter().find(|function| accepts(function, false)));
-		if let Some(function) = maybe_match {
-			self.check_out_arguments(function, arguments, argument_nodes);
+			.enumerate()
+			.find(|(_, function)| accepts(function, true))
+			.or_else(|| {
+				overloads
+					.iter()
+					.enumerate()
+					.find(|(_, function)| accepts(function, false))
+			});
+		if let Some((overload_index, function)) = maybe_match {
+			self.check_user_call_arguments(text, overload_index, function, arguments, argument_nodes);
+			self.check_restricted_uses(text, function);
 			return Value::expression(function.return_ty.clone());
 		}
 
@@ -987,17 +1100,211 @@ impl<'t> Analyzer<'t> {
 		Value::UNKNOWN
 	}
 
-	fn check_out_arguments(&mut self, function: &Function, arguments: &[Value], argument_nodes: &[SyntaxNode<'t>]) {
-		for ((parameter, argument), argument_node) in function.parameters.iter().zip(arguments).zip(argument_nodes) {
-			let qualifier = match parameter.qualifier {
-				Qualifier::In => continue,
-				Qualifier::Out => "out",
-				Qualifier::Inout => "inout",
-			};
-			if matches!(argument.access, Access::Expression | Access::Constant | Access::Uniform) {
+	fn check_restricted_uses(&mut self, callee_name: &'t str, callee: &Function) {
+		if callee.restricted_uses.is_empty() {
+			return;
+		}
+		let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
+		if let Some(stage) = maybe_stage {
+			for &(item, item_range) in &callee.restricted_uses {
+				if item == "discard" && !stage.can_discard {
+					self.report(
+						Check::InvalidStatement,
+						format!(
+							"'discard' cannot be used here, because '{callee_name}' is called by the '{}' processor function (which is not allowed).",
+							stage.name
+						),
+						item_range,
+					);
+				} else if FRAGMENT_ONLY_FUNCTIONS.contains(&item) && stage.name == VERTEX_STAGE {
+					self.report(
+						Check::InvalidCall,
+						format!(
+							"'{item}' cannot be used here, because '{callee_name}' is called by the '{VERTEX_STAGE}' processor function (which is not allowed)."
+						),
+						item_range,
+					);
+				} else if item != "discard"
+					&& !FRAGMENT_ONLY_FUNCTIONS.contains(&item)
+					&& stage.function(item).is_none()
+				{
+					self.report(
+						Check::InvalidCall,
+						format!(
+							"'{item}' cannot be used here, because '{callee_name}' is called by the '{}' processor function (which is not allowed).",
+							stage.name
+						),
+						item_range,
+					);
+				}
+			}
+		} else if let Some(context) = self.maybe_function.as_mut() {
+			for &entry in &callee.restricted_uses {
+				if !context.restricted_uses.contains(&entry) {
+					context.restricted_uses.push(entry);
+				}
+			}
+		}
+	}
+
+	fn check_user_call_arguments(
+		&mut self,
+		callee_name: &'t str,
+		overload_index: usize,
+		function: &Function,
+		arguments: &[Value],
+		argument_nodes: &[SyntaxNode<'t>],
+	) {
+		let current_fn = self.maybe_function.as_ref().map(|context| context.name);
+		for (arg_index, ((parameter, argument), argument_node)) in function
+			.parameters
+			.iter()
+			.zip(arguments)
+			.zip(argument_nodes)
+			.enumerate()
+		{
+			let is_out = parameter.qualifier != Qualifier::In;
+			if is_out && matches!(argument.access, Access::Expression | Access::Constant | Access::Uniform) {
+				let qualifier = if parameter.qualifier == Qualifier::Out {
+					"out"
+				} else {
+					"inout"
+				};
 				self.report(
 					Check::InvalidCall,
 					format!("A constant value cannot be passed for the '{qualifier}' parameter."),
+					argument_node.text_range(),
+				);
+			}
+
+			self.check_varying_argument(parameter.qualifier, current_fn, argument_node);
+
+			if parameter.ty.maybe_data().is_some_and(DataType::is_sampler) {
+				self.check_sampler_argument(callee_name, overload_index, arg_index, argument_node);
+			}
+		}
+	}
+
+	fn check_varying_argument(
+		&mut self,
+		qualifier: Qualifier,
+		maybe_current_fn: Option<&'t str>,
+		argument_node: &SyntaxNode<'t>,
+	) {
+		let Some(name_token) = root_name(argument_node) else {
+			return;
+		};
+		let var_name = name_token.text();
+		if self.lookup_local(var_name).is_some() {
+			return;
+		}
+		if !self
+			.globals
+			.get(var_name)
+			.is_some_and(|global| global.kind == GlobalKind::Varying)
+		{
+			return;
+		}
+
+		let is_out = qualifier != Qualifier::In;
+		let stage = self
+			.varying_stages
+			.get(var_name)
+			.copied()
+			.unwrap_or(VaryingStage::Unknown);
+		let is_forbidden = match stage {
+			VaryingStage::Unknown => is_out,
+			VaryingStage::Vertex => is_out && maybe_current_fn != Some("vertex"),
+			VaryingStage::Fragment => {
+				if is_out {
+					maybe_current_fn != Some("fragment")
+				} else {
+					!matches!(maybe_current_fn, Some("fragment" | "light"))
+				}
+			}
+		};
+		if is_forbidden {
+			let qualifier_name = match qualifier {
+				Qualifier::In => "in",
+				Qualifier::Out => "out",
+				Qualifier::Inout => "inout",
+			};
+			self.report(
+				Check::InvalidCall,
+				format!("Varying '{var_name}' cannot be passed for the '{qualifier_name}' parameter in that context."),
+				argument_node.text_range(),
+			);
+		}
+	}
+
+	fn check_sampler_argument(
+		&mut self,
+		callee_name: &'t str,
+		overload_index: usize,
+		arg_index: usize,
+		argument_node: &SyntaxNode<'t>,
+	) {
+		if argument_node.kind() != SyntaxKind::NameRef {
+			return;
+		}
+		let Some(token) = argument_node.first_token() else {
+			return;
+		};
+		let var_name = token.text();
+		if self.lookup_local(var_name).is_some() {
+			return;
+		}
+
+		let current_arg = if let Some(global) = self.globals.get(var_name) {
+			if global.kind != GlobalKind::Uniform {
+				return;
+			}
+			SamplerCallArg::Uniform(global.sampler_settings)
+		} else if let Some(builtin) = self.builtin_variable(var_name) {
+			if builtin.name == "RADIANCE" {
+				self.report(
+					Check::InvalidCall,
+					"Unable to pass RADIANCE texture sampler as a parameter to a custom function. Consider sampling it in the main function and then passing the vector result to the custom function.",
+					argument_node.text_range(),
+				);
+				return;
+			}
+			SamplerCallArg::Builtin(builtin.name)
+		} else {
+			return;
+		};
+
+		let key = (callee_name, overload_index, arg_index);
+		match self.sampler_call_args.get(&key).copied() {
+			None => {
+				self.sampler_call_args.insert(key, current_arg);
+			}
+			Some(previous) if previous == current_arg => {}
+			Some(SamplerCallArg::Builtin(_)) if matches!(current_arg, SamplerCallArg::Uniform(_)) => {
+				self.report(
+					Check::InvalidCall,
+					format!("Sampler argument {arg_index} of function '{callee_name}' called more than once using both built-ins and uniform textures, this is not supported (use either one or the other)."),
+					argument_node.text_range(),
+				);
+			}
+			Some(SamplerCallArg::Uniform(_)) if matches!(current_arg, SamplerCallArg::Builtin(_)) => {
+				self.report(
+					Check::InvalidCall,
+					format!("Sampler argument {arg_index} of function '{callee_name}' called more than once using both built-ins and uniform textures, this is not supported (use either one or the other)."),
+					argument_node.text_range(),
+				);
+			}
+			Some(SamplerCallArg::Builtin(_)) => {
+				self.report(
+					Check::InvalidCall,
+					format!("Sampler argument {arg_index} of function '{callee_name}' called more than once using different built-ins. Only calling with the same built-in is supported."),
+					argument_node.text_range(),
+				);
+			}
+			Some(SamplerCallArg::Uniform(_)) => {
+				self.report(
+					Check::InvalidCall,
+					format!("Sampler argument {arg_index} of function '{callee_name}' called more than once using textures that differ in either filter, repeat, or texture hint setting."),
 					argument_node.text_range(),
 				);
 			}

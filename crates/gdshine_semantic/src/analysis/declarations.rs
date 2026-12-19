@@ -7,15 +7,35 @@ use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use super::ty::{Access, ArraySize, Base, Ty};
 use super::{
 	Analyzer, Check, Function, FunctionContext, Global, GlobalKind, Local, MAX_UNIFORM_BUFFER_SIZE, Parameter,
-	Qualifier, child, first_token, has_token,
+	Qualifier, SamplerSettings, VaryingStage, child, first_token, has_token,
 };
 use crate::builtins::{HINTS, Mode, is_builtin_function};
 use crate::types::DataType;
 
 /// The highest index an `instance_index` hint may use.
 const MAX_INSTANCE_UNIFORM_INDEX: i64 = 15;
+/// Maximum number of `instance` uniforms allowed per shader without explicit indices.
+const MAX_INSTANCE_UNIFORM_COUNT: usize = 16;
+/// Maximum varying slots allowed per shader, matching Godot's default.
+const MAX_VARYINGS: u32 = 31;
 /// The highest stencil reference value.
 const MAX_STENCIL_REFERENCE: u64 = 255;
+
+/// Hints Godot allows on uniform arrays.
+const UNIFORM_ARRAY_HINTS: &[&str] = &[
+	"source_color",
+	"color_conversion_disabled",
+	"repeat_disable",
+	"repeat_enable",
+	"filter_linear",
+	"filter_linear_mipmap",
+	"filter_linear_mipmap_anisotropic",
+	"filter_nearest",
+	"filter_nearest_mipmap",
+	"filter_nearest_mipmap_anisotropic",
+	"no_storage",
+	"no_editor",
+];
 
 /// Hints that only apply to samplers.
 const SAMPLER_HINT_PREFIXES: &[&str] = &[
@@ -58,6 +78,51 @@ fn is_integer_varying(data_type: DataType) -> bool {
 	matches!(data_type.scalar(), Some(DataType::Int | DataType::Uint))
 }
 
+/// How many varying slots a varying of this type consumes, matching Godot's `ShaderNode::Varying::get_size()`.
+fn varying_slot_size(ty: &Ty) -> u32 {
+	let base_slots: u32 = match ty.maybe_data() {
+		Some(DataType::Mat2) => 2,
+		Some(DataType::Mat3) => 3,
+		Some(DataType::Mat4) => 4,
+		Some(_) => 1,
+		None => 0,
+	};
+	match ty.maybe_array {
+		Some(ArraySize::Known(length)) => base_slots.saturating_mul(length),
+		Some(ArraySize::Unknown) | None => base_slots,
+	}
+}
+
+/// Maps a uniform hint name to the static string Godot keeps for sampler comparison (`_sanitize_hint`).
+fn sanitized_sampler_hint(hint: &str) -> Option<&'static str> {
+	match hint {
+		"hint_screen_texture" => Some("hint_screen_texture"),
+		"hint_normal_roughness_texture" => Some("hint_normal_roughness_texture"),
+		"hint_depth_texture" => Some("hint_depth_texture"),
+		_ => None,
+	}
+}
+
+fn static_filter_hint(hint: &str) -> Option<&'static str> {
+	match hint {
+		"filter_nearest" => Some("filter_nearest"),
+		"filter_linear" => Some("filter_linear"),
+		"filter_nearest_mipmap" => Some("filter_nearest_mipmap"),
+		"filter_linear_mipmap" => Some("filter_linear_mipmap"),
+		"filter_nearest_mipmap_anisotropic" => Some("filter_nearest_mipmap_anisotropic"),
+		"filter_linear_mipmap_anisotropic" => Some("filter_linear_mipmap_anisotropic"),
+		_ => None,
+	}
+}
+
+fn static_repeat_hint(hint: &str) -> Option<&'static str> {
+	match hint {
+		"repeat_disable" => Some("repeat_disable"),
+		"repeat_enable" => Some("repeat_enable"),
+		_ => None,
+	}
+}
+
 /// What a hint sets on a uniform. Each can be set once.
 enum HintSlot {
 	Hint,
@@ -89,13 +154,36 @@ fn hint_supports_shader_type(hint: &str, shader_type: &str) -> bool {
 const MIN_RANGE_ARGUMENT_COUNT: usize = 2;
 const MAX_RANGE_ARGUMENT_COUNT: usize = 3;
 
-/// Godot's message for a hint with the wrong number of arguments.
+/// Godot's message for a hint with the wrong number or kind of arguments.
 fn hint_argument_message(hint: &SyntaxNode, name: &str) -> Option<&'static str> {
-	let argument_count = child(hint, SyntaxKind::ArgList).map_or(0, |arguments| arguments.children().count());
+	let maybe_arguments = child(hint, SyntaxKind::ArgList);
+	let argument_count = maybe_arguments.map_or(0, |arguments| arguments.children().count());
 	match (name, argument_count) {
-		("hint_range", 0..MIN_RANGE_ARGUMENT_COUNT) => Some("Expected a ','."),
-		("hint_range", count) if count > MAX_RANGE_ARGUMENT_COUNT => Some("Expected a ')'."),
-		("hint_enum", 0) => Some("Expected a string constant."),
+		("hint_range", 0..MIN_RANGE_ARGUMENT_COUNT) => return Some("Expected a ','."),
+		("hint_range", count) if count > MAX_RANGE_ARGUMENT_COUNT => return Some("Expected a ')'."),
+		("hint_enum", 0) => return Some("Expected a string constant."),
+		_ => {}
+	}
+	let arguments = maybe_arguments?;
+	match name {
+		"hint_enum" => {
+			let all_strings = arguments.children().all(|argument| {
+				argument.kind() == SyntaxKind::Literal
+					&& argument
+						.first_token()
+						.is_some_and(|token| token.kind() == SyntaxKind::String)
+			});
+			(!all_strings).then_some("Expected a string constant.")
+		}
+		"hint_range" => {
+			let has_string = arguments.children().any(|argument| {
+				argument.kind() == SyntaxKind::Literal
+					&& argument
+						.first_token()
+						.is_some_and(|token| token.kind() == SyntaxKind::String)
+			});
+			has_string.then_some("Expected a valid numeric expression.")
+		}
 		_ => None,
 	}
 }
@@ -190,6 +278,20 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
+	pub(super) fn group_uniforms(&mut self, declaration: &SyntaxNode<'t>) {
+		if first_token(declaration, SyntaxKind::Ident).is_some() {
+			self.has_open_uniform_group = true;
+		} else if !self.has_open_uniform_group {
+			self.report(
+				Check::InvalidDeclaration,
+				"Group needs to be opened before.",
+				declaration.text_range(),
+			);
+		} else {
+			self.has_open_uniform_group = false;
+		}
+	}
+
 	pub(super) fn uniform(&mut self, declaration: &SyntaxNode<'t>) {
 		let Some(name) = first_token(declaration, SyntaxKind::Ident) else {
 			return;
@@ -205,9 +307,23 @@ impl<'t> Analyzer<'t> {
 		};
 
 		let is_instance = has_token(declaration, SyntaxKind::InstanceKw);
+		self.check_precision(declaration, &ty, name.text_range());
 		self.check_uniform_type(declaration, &name, &ty);
-		if let Some(hints) = child(declaration, SyntaxKind::HintList) {
-			self.hints(&hints, &ty);
+		let (has_custom_instance_index, sampler_settings) = match child(declaration, SyntaxKind::HintList) {
+			Some(hints) => self.hints(&hints, &ty),
+			None => (false, SamplerSettings::default()),
+		};
+		if is_instance && !has_custom_instance_index {
+			self.instance_uniform_count += 1;
+			if self.instance_uniform_count > MAX_INSTANCE_UNIFORM_COUNT {
+				self.report(
+					Check::InvalidDeclaration,
+					format!(
+						"Too many 'instance' uniforms in shader, maximum supported is {MAX_INSTANCE_UNIFORM_COUNT}."
+					),
+					name.text_range(),
+				);
+			}
 		}
 		self.uniform_default(declaration, &ty);
 
@@ -225,6 +341,7 @@ impl<'t> Analyzer<'t> {
 					kind: GlobalKind::Uniform,
 					ty,
 					maybe_literal: None,
+					sampler_settings,
 				},
 			);
 		}
@@ -296,6 +413,12 @@ impl<'t> Analyzer<'t> {
 				format!("Can't convert constant to '{ty}'."),
 				value_node.text_range(),
 			);
+		} else if !self.is_constant_expression(&value_node) {
+			self.report(
+				Check::InvalidDeclaration,
+				"Expected constant expression after '='.",
+				value_node.text_range(),
+			);
 		}
 	}
 
@@ -331,8 +454,9 @@ impl<'t> Analyzer<'t> {
 		}
 	}
 
-	fn hints(&mut self, hints: &SyntaxNode<'t>, ty: &Ty) {
+	fn hints(&mut self, hints: &SyntaxNode<'t>, ty: &Ty) -> (bool, SamplerSettings) {
 		let mut seen_hints: Vec<String> = Vec::new();
+		let mut has_instance_index = false;
 		// A uniform has one hint, one filter mode and one repeat mode.
 		let mut maybe_hint: Option<&str> = None;
 		let mut maybe_filter: Option<&str> = None;
@@ -356,6 +480,14 @@ impl<'t> Analyzer<'t> {
 				self.report(Check::InvalidHint, "Expected valid type hint after ':'.", range);
 				continue;
 			}
+			if ty.maybe_array.is_some() && !UNIFORM_ARRAY_HINTS.contains(&text) {
+				self.report(
+					Check::InvalidHint,
+					"This hint is not supported for uniform arrays.",
+					range,
+				);
+				continue;
+			}
 			if seen_hints.iter().any(|seen| seen == text) {
 				self.report(Check::InvalidHint, format!("Duplicated hint: '{text}'."), range);
 				continue;
@@ -369,6 +501,7 @@ impl<'t> Analyzer<'t> {
 				);
 			}
 			if text == "instance_index" {
+				has_instance_index = true;
 				self.instance_index(&hint);
 			}
 			if let Some(message) = hint_argument_message(&hint, text) {
@@ -417,25 +550,34 @@ impl<'t> Analyzer<'t> {
 				);
 			}
 
-			let Some(data_type) = maybe_data_type else {
-				continue;
-			};
-			let maybe_message = match text {
-				"source_color" if !matches!(data_type, DataType::Vec3 | DataType::Vec4) && !data_type.is_sampler() => {
-					Some("Source color hint is for 'vec3', 'vec4' or sampler types only.")
-				}
-				"hint_range" if !matches!(data_type, DataType::Float | DataType::Int) => {
-					Some("Range hint is for 'float' and 'int' only.")
-				}
-				"hint_enum" if data_type != DataType::Int => Some("Enum hint is for 'int' only."),
-				_ if !data_type.is_sampler() && SAMPLER_HINT_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) => {
-					Some("This hint is only for sampler types.")
-				}
-				_ => None,
-			};
-			if let Some(message) = maybe_message {
-				self.report(Check::InvalidHint, message, range);
+			if let Some(data_type) = maybe_data_type {
+				self.check_hint_data_type(text, data_type, range);
 			}
+		}
+		let sampler_settings = SamplerSettings {
+			filter: maybe_filter.and_then(static_filter_hint),
+			repeat: maybe_repeat.and_then(static_repeat_hint),
+			hint: maybe_hint.and_then(sanitized_sampler_hint),
+		};
+		(has_instance_index, sampler_settings)
+	}
+
+	fn check_hint_data_type(&mut self, text: &str, data_type: DataType, range: gdshine_syntax::TextRange) {
+		let maybe_message = match text {
+			"source_color" if !matches!(data_type, DataType::Vec3 | DataType::Vec4) && !data_type.is_sampler() => {
+				Some("Source color hint is for 'vec3', 'vec4' or sampler types only.")
+			}
+			"hint_range" if !matches!(data_type, DataType::Float | DataType::Int) => {
+				Some("Range hint is for 'float' and 'int' only.")
+			}
+			"hint_enum" if data_type != DataType::Int => Some("Enum hint is for 'int' only."),
+			_ if !data_type.is_sampler() && SAMPLER_HINT_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) => {
+				Some("This hint is only for sampler types.")
+			}
+			_ => None,
+		};
+		if let Some(message) = maybe_message {
+			self.report(Check::InvalidHint, message, range);
 		}
 	}
 
@@ -445,13 +587,26 @@ impl<'t> Analyzer<'t> {
 		};
 
 		let value = self.expression(&argument);
-		let maybe_index = value.maybe_literal.and_then(super::ty::Literal::as_integer);
-		if maybe_index.is_some_and(|index| !(0..=MAX_INSTANCE_UNIFORM_INDEX).contains(&index)) {
-			self.report(
-				Check::InvalidHint,
-				format!("Allowed instance uniform indices must be within [0..{MAX_INSTANCE_UNIFORM_INDEX}] range."),
-				argument.text_range(),
-			);
+		let maybe_index = value
+			.maybe_literal
+			.and_then(super::ty::Literal::as_integer)
+			.or_else(|| self.constant_integer(&argument));
+		match maybe_index {
+			Some(index) if !(0..=MAX_INSTANCE_UNIFORM_INDEX).contains(&index) => {
+				self.report(
+					Check::InvalidHint,
+					format!("Allowed instance uniform indices must be within [0..{MAX_INSTANCE_UNIFORM_INDEX}] range."),
+					argument.text_range(),
+				);
+			}
+			None if !value.ty.is_unknown() => {
+				self.report(
+					Check::InvalidHint,
+					"Expected an integer constant.",
+					argument.text_range(),
+				);
+			}
+			Some(_) | None => {}
 		}
 	}
 
@@ -471,6 +626,7 @@ impl<'t> Analyzer<'t> {
 
 		let is_flat = has_token(declaration, SyntaxKind::FlatKw);
 		let has_interpolation = is_flat || has_token(declaration, SyntaxKind::SmoothKw);
+		self.check_precision(declaration, &ty, name.text_range());
 		if let Some(shader_type) = self.maybe_shader_type
 			&& matches!(shader_type.name, "particles" | "sky" | "fog")
 		{
@@ -504,13 +660,28 @@ impl<'t> Analyzer<'t> {
 			);
 		}
 
+		let slots = varying_slot_size(&ty);
+		if self.varying_slot_count + slots > MAX_VARYINGS {
+			self.report(
+				Check::InvalidDeclaration,
+				format!(
+					"Too many varyings used in shader ({} used, maximum supported is {MAX_VARYINGS}).",
+					self.varying_slot_count + slots
+				),
+				name.text_range(),
+			);
+		}
+		self.varying_slot_count += slots;
+
 		if self.check_global_name(&name, GlobalKind::Varying) {
+			self.varying_stages.insert(name.text(), VaryingStage::Unknown);
 			self.globals.insert(
 				name.text(),
 				Global {
 					kind: GlobalKind::Varying,
 					ty,
 					maybe_literal: None,
+					sampler_settings: SamplerSettings::default(),
 				},
 			);
 		}
@@ -529,7 +700,11 @@ impl<'t> Analyzer<'t> {
 			self.check_sized(&field);
 			let element_ty = child(&field, SyntaxKind::TypeRef)
 				.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
-			if let Some(data_type) = element_ty.maybe_data().filter(|data_type| data_type.is_sampler()) {
+			self.check_precision(&field, &element_ty, field.text_range());
+			if let Some(data_type) = element_ty
+				.maybe_data()
+				.filter(|data_type| data_type.is_sampler() || *data_type == DataType::Void)
+			{
 				self.report(
 					Check::InvalidDeclaration,
 					format!("A '{}' data type is not allowed here.", data_type.name()),
@@ -588,6 +763,14 @@ impl<'t> Analyzer<'t> {
 			self.check_sized(&type_reference);
 			self.type_reference(&type_reference)
 		});
+		self.check_precision(definition, &return_ty, name.text_range());
+		if return_ty.maybe_data().is_some_and(DataType::is_sampler) {
+			self.report(
+				Check::InvalidDeclaration,
+				"Invalid function type (samplers are not allowed).",
+				name.text_range(),
+			);
+		}
 
 		let parameter_nodes: Vec<SyntaxNode<'t>> = child(definition, SyntaxKind::ParamList).map_or_default(|list| {
 			list.children()
@@ -598,9 +781,10 @@ impl<'t> Analyzer<'t> {
 			.iter()
 			.map(|parameter| self.parameter(parameter))
 			.collect();
-		let function = Function {
+		let mut function = Function {
 			return_ty,
 			parameters: parameters.iter().map(|(parameter, _, _)| parameter.clone()).collect(),
+			restricted_uses: Vec::new(),
 		};
 
 		self.check_function_name(&name, &function);
@@ -610,6 +794,7 @@ impl<'t> Analyzer<'t> {
 			name: name.text(),
 			function: function.clone(),
 			maybe_stage,
+			restricted_uses: Vec::new(),
 		});
 		self.update_visible_stages();
 		self.push_scope();
@@ -646,7 +831,9 @@ impl<'t> Analyzer<'t> {
 		}
 
 		self.pop_scope();
-		self.maybe_function = None;
+		if let Some(context) = self.maybe_function.take() {
+			function.restricted_uses = context.restricted_uses;
+		}
 		self.update_visible_stages();
 		Rc::make_mut(self.functions.entry(name.text()).or_default()).push(function);
 	}
@@ -671,6 +858,14 @@ impl<'t> Analyzer<'t> {
 		};
 
 		let maybe_name = first_token(parameter, SyntaxKind::Ident);
+		self.check_precision(parameter, &ty, parameter.text_range());
+		if ty.is(DataType::Void) {
+			self.report(
+				Check::InvalidDeclaration,
+				"Void type not allowed as argument.",
+				parameter.text_range(),
+			);
+		}
 		if maybe_name.is_none() {
 			self.report(
 				Check::InvalidDeclaration,

@@ -3,7 +3,9 @@
 use gdshine_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use super::ty::{Access, ArraySize, Ty};
-use super::{Analyzer, Check, Global, GlobalKind, Local, child, first_token, has_token, is_expression};
+use super::{
+	Analyzer, Check, Global, GlobalKind, Local, SamplerSettings, child, first_token, has_token, is_expression,
+};
 use crate::types::DataType;
 
 /// Shader types whose shaders may use `discard`.
@@ -18,15 +20,6 @@ fn ends_switch(last_clause: &SyntaxNode) -> bool {
 			.descendants()
 			.filter(|node| node.kind() == SyntaxKind::Block)
 			.any(|block| block.descendants().any(|node| is_ending(node.kind())))
-}
-
-fn has_precision(declaration: &SyntaxNode) -> bool {
-	declaration.descendants_with_tokens().any(|element| {
-		matches!(
-			element.kind(),
-			SyntaxKind::LowpKw | SyntaxKind::MediumpKw | SyntaxKind::HighpKw
-		)
-	})
 }
 
 impl<'t> Analyzer<'t> {
@@ -368,21 +361,23 @@ impl<'t> Analyzer<'t> {
 		}
 
 		let maybe_stage = self.maybe_function.as_ref().and_then(|context| context.maybe_stage);
-		if let Some(stage) = maybe_stage
-			&& !stage.can_discard
-		{
-			self.report(
-				Check::InvalidStatement,
-				format!(
-					"'discard' cannot be used within the '{}' processor function.",
-					stage.name
-				),
-				statement.text_range(),
-			);
+		if let Some(stage) = maybe_stage {
+			if !stage.can_discard {
+				self.report(
+					Check::InvalidStatement,
+					format!(
+						"'discard' cannot be used within the '{}' processor function.",
+						stage.name
+					),
+					statement.text_range(),
+				);
+			}
+		} else if let Some(context) = self.maybe_function.as_mut() {
+			context.restricted_uses.push(("discard", statement.text_range()));
 		}
 	}
 
-	/// Reports a variable type Godot rejects: `void`, a sampler, or a boolean with a precision.
+	/// Reports a variable type Godot rejects: `void`, a sampler, or an invalid precision modifier.
 	fn check_variable_type(
 		&mut self,
 		declaration: &SyntaxNode<'t>,
@@ -390,6 +385,7 @@ impl<'t> Analyzer<'t> {
 		type_range: TextRange,
 		is_constant: bool,
 	) {
+		self.check_precision(declaration, base_ty, type_range);
 		match base_ty.maybe_data() {
 			Some(DataType::Void) => self.report(
 				Check::InvalidDeclaration,
@@ -404,11 +400,6 @@ impl<'t> Analyzer<'t> {
 					type_range,
 				);
 			}
-			Some(data_type) if data_type.scalar() == Some(DataType::Bool) && has_precision(declaration) => self.report(
-				Check::InvalidDeclaration,
-				"The precision modifier cannot be used on boolean types.",
-				type_range,
-			),
 			_ => {}
 		}
 	}
@@ -416,6 +407,13 @@ impl<'t> Analyzer<'t> {
 	/// A local variable declaration, or a global constant when `is_global`.
 	pub(super) fn variable_declaration(&mut self, declaration: &SyntaxNode<'t>, is_global: bool) {
 		let is_constant = has_token(declaration, SyntaxKind::ConstKw);
+		if is_global && !is_constant {
+			self.report(
+				Check::InvalidDeclaration,
+				"Global non-constant variables are not supported. Expected 'const' keyword before constant definition.",
+				declaration.text_range(),
+			);
+		}
 		let maybe_type_reference = child(declaration, SyntaxKind::TypeRef);
 		let base_ty = maybe_type_reference.map_or(Ty::UNKNOWN, |type_reference| self.type_reference(&type_reference));
 		let type_range = maybe_type_reference.map_or(declaration.text_range(), SyntaxNode::text_range);
@@ -425,100 +423,118 @@ impl<'t> Analyzer<'t> {
 			.children()
 			.filter(|candidate| candidate.kind() == SyntaxKind::Declarator)
 		{
-			let Some(name) = first_token(&declarator, SyntaxKind::Ident) else {
-				continue;
-			};
-			let maybe_size = child(&declarator, SyntaxKind::ArraySize);
-			if let Some(size) = maybe_size.filter(|_| base_ty.maybe_array.is_some()) {
-				self.report(
-					Check::InvalidDeclaration,
-					"Array size is already defined.",
-					size.text_range(),
-				);
-			}
-			let mut ty = match maybe_size {
-				Some(size) => {
-					let array_size = self.array_size(&size);
-					base_ty.clone().with_array(Some(array_size))
-				}
-				None => base_ty.clone(),
-			};
-			let has_empty_size = maybe_size
-				.or_else(|| {
-					maybe_type_reference.and_then(|type_reference| child(&type_reference, SyntaxKind::ArraySize))
-				})
-				.is_some_and(|size| size.first_child().is_none());
+			self.declarator(&declarator, maybe_type_reference, &base_ty, is_global, is_constant);
+		}
+	}
 
-			let maybe_initializer = declarator
-				.children()
-				.find(|candidate| is_expression(candidate.kind()) || candidate.kind() == SyntaxKind::InitList);
-			let mut maybe_literal = None;
-			match maybe_initializer {
-				Some(initializer) if initializer.kind() == SyntaxKind::InitList => {
-					ty = self.initializer_list(&initializer, ty);
+	fn declarator(
+		&mut self,
+		declarator: &SyntaxNode<'t>,
+		maybe_type_reference: Option<SyntaxNode<'t>>,
+		base_ty: &Ty,
+		is_global: bool,
+		is_constant: bool,
+	) {
+		let Some(name) = first_token(declarator, SyntaxKind::Ident) else {
+			return;
+		};
+		let maybe_size = child(declarator, SyntaxKind::ArraySize);
+		if let Some(size) = maybe_size.filter(|_| base_ty.maybe_array.is_some()) {
+			self.report(
+				Check::InvalidDeclaration,
+				"Array size is already defined.",
+				size.text_range(),
+			);
+		}
+		let mut ty = match maybe_size {
+			Some(size) => {
+				let array_size = self.array_size(&size);
+				base_ty.clone().with_array(Some(array_size))
+			}
+			None => base_ty.clone(),
+		};
+		let has_empty_size = maybe_size
+			.or_else(|| maybe_type_reference.and_then(|type_reference| child(&type_reference, SyntaxKind::ArraySize)))
+			.is_some_and(|size| size.first_child().is_none());
+
+		let maybe_initializer = declarator
+			.children()
+			.find(|candidate| is_expression(candidate.kind()) || candidate.kind() == SyntaxKind::InitList);
+		let mut maybe_literal = None;
+		match maybe_initializer {
+			Some(initializer) if initializer.kind() == SyntaxKind::InitList => {
+				ty = self.initializer_list(&initializer, ty, is_constant);
+			}
+			Some(initializer) => {
+				let value = self.expression(&initializer);
+				if ty.maybe_array == Some(ArraySize::Unknown)
+					&& ty.base == value.ty.base
+					&& value.ty.maybe_array.is_some()
+				{
+					ty.maybe_array = value.ty.maybe_array;
 				}
-				Some(initializer) => {
-					let value = self.expression(&initializer);
-					if ty.maybe_array == Some(ArraySize::Unknown)
-						&& ty.base == value.ty.base
-						&& value.ty.maybe_array.is_some()
-					{
-						ty.maybe_array = value.ty.maybe_array;
-					}
-					if value.ty.differs_from(&ty) {
+				if value.ty.differs_from(&ty) {
+					self.report(
+						Check::TypeMismatch,
+						format!("Invalid assignment of '{}' to '{ty}'.", value.ty),
+						initializer.text_range(),
+					);
+				} else if is_constant {
+					let is_sampler = ty.maybe_data().is_some_and(DataType::is_sampler);
+					if !is_sampler && !self.is_constant_expression(&initializer) {
 						self.report(
-							Check::TypeMismatch,
-							format!("Invalid assignment of '{}' to '{ty}'.", value.ty),
+							Check::InvalidDeclaration,
+							"Expected constant expression.",
 							initializer.text_range(),
 						);
-					} else if is_constant {
-						maybe_literal = value.maybe_literal;
 					}
+					maybe_literal = value.maybe_literal;
 				}
-				None if is_constant => self.report(
-					Check::InvalidDeclaration,
-					"Expected initialization of constant.",
-					name.text_range(),
-				),
-				None if has_empty_size => self.report(
-					Check::InvalidDeclaration,
-					"Expected array initialization.",
-					name.text_range(),
-				),
-				None => {}
 			}
+			None if is_constant => self.report(
+				Check::InvalidDeclaration,
+				"Expected initialization of constant.",
+				name.text_range(),
+			),
+			None if has_empty_size => self.report(
+				Check::InvalidDeclaration,
+				"Expected array initialization.",
+				name.text_range(),
+			),
+			None => {}
+		}
 
-			if is_global {
-				if self.check_global_name(&name, GlobalKind::Constant) {
-					self.globals.insert(
-						name.text(),
-						Global {
-							kind: GlobalKind::Constant,
-							ty,
-							maybe_literal,
-						},
-					);
-				}
-			} else {
-				let access = if is_constant {
-					Access::Constant
-				} else {
-					Access::Variable
-				};
-				self.declare_local(
-					&name,
-					Local {
+		if is_global {
+			if self.check_global_name(&name, GlobalKind::Constant) {
+				self.globals.insert(
+					name.text(),
+					Global {
+						kind: GlobalKind::Constant,
 						ty,
-						access,
 						maybe_literal,
+						sampler_settings: SamplerSettings::default(),
 					},
 				);
 			}
+		} else {
+			let access = if is_constant {
+				Access::Constant
+			} else {
+				Access::Variable
+			};
+			self.declare_local(
+				&name,
+				Local {
+					ty,
+					access,
+					maybe_literal,
+				},
+			);
 		}
 	}
 
 	/// Checks an array initializer `{a, b}` against the declared type, returning the type with its length filled in.
-	fn initializer_list(&mut self, list: &SyntaxNode<'t>, ty: Ty) -> Ty {
+	fn initializer_list(&mut self, list: &SyntaxNode<'t>, ty: Ty, is_constant: bool) -> Ty {
 		let elements: Vec<SyntaxNode<'t>> = list.children().collect();
 		let Some(array_size) = ty.maybe_array else {
 			return ty;
@@ -535,6 +551,12 @@ impl<'t> Analyzer<'t> {
 				self.report(
 					Check::TypeMismatch,
 					format!("Invalid assignment of '{}' to '{element_ty}'.", value.ty),
+					element.text_range(),
+				);
+			} else if is_constant && !self.is_constant_expression(element) {
+				self.report(
+					Check::InvalidDeclaration,
+					"Expected constant expression.",
 					element.text_range(),
 				);
 			}

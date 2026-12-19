@@ -72,6 +72,15 @@ On an Apple M1 Pro, gdshine checks and lints 600 shaders (51,800 lines) in about
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 
+Compared with [gozen](https://github.com/ZeKAgg/gozen) 0.1.0 on open source Godot projects (mean wall time; `.gdshaderinc` files renamed to `.gdshader` so gozen reads them too):
+
+| Project | Shaders | gdshine check | gozen lint | gdshine format --check | gozen format --check |
+| --- | --- | --- | --- | --- | --- |
+| [godot-demo-projects](https://github.com/godotengine/godot-demo-projects) | 50 | 6.5 ms | 30.8 ms | 5.9 ms | 11.9 ms |
+| [GDQuest godot-shaders](https://github.com/GDQuest/godot-shaders) | 58 | 6.2 ms | 35.2 ms | 5.6 ms | 11.0 ms |
+| [godot_heightmap_plugin](https://github.com/Zylann/godot_heightmap_plugin) | 36 | 5.9 ms | 48.3 ms | 5.2 ms | 11.5 ms |
+| [godot_voxel](https://github.com/Zylann/godot_voxel) | 5 | 7.3 ms | 118.0 ms | 6.8 ms | 104.2 ms |
+
 ## Building from source
 
 ```bash

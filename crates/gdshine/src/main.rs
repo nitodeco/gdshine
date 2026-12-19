@@ -1,3 +1,4 @@
+mod cache;
 mod check;
 mod config;
 mod diagnostics;

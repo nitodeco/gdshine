@@ -44,6 +44,8 @@ gdshine format -           # format standard input to standard output, for edito
 
 Pass files or directories to work on those instead. Directories are searched recursively, skipping hidden files and anything in `.gitignore`.
 
+`check` and `format` cache per-file results in your user cache directory (override with `GDSHINE_CACHE_DIR`) and skip unchanged files whose includes haven't changed. Pass `--no-cache` to bypass the cache.
+
 `check` exits with 1 when it finds problems, and `format --check` when a file would change. Both exit with 2 when gdshine itself can't run.
 
 ## Editors
@@ -128,7 +130,7 @@ ignore = ["unused-variable"]
 
 ## Performance
 
-On an Apple M1 Pro, gdshine compile checks and lints 600 shaders (51,600 lines) in about 90 ms and verifies their formatting in about 35 ms, using about 10 MB of memory. The release binary is about 2.4 MB.
+On an Apple M1 Pro, gdshine compile checks and lints 600 shaders (51,600 lines) in about 27 ms cold (8 ms cached) and verifies their formatting in about 16 ms cold (8 ms cached), using about 9 MB of memory cold (4.5 MB cached). The release binary is about 2.5 MB.
 
 Reproduce with [`benchmarks/run.sh`](benchmarks/run.sh), which needs [hyperfine](https://github.com/sharkdp/hyperfine). It measures copies of the original shaders in `benchmarks/shaders`, or any directories you pass.
 

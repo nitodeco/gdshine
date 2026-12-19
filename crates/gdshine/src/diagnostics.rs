@@ -48,6 +48,16 @@ pub enum OutputFormat {
 	Github,
 }
 
+impl OutputFormat {
+	pub fn as_u8(self) -> u8 {
+		match self {
+			Self::Full => 0,
+			Self::Concise => 1,
+			Self::Github => 2,
+		}
+	}
+}
+
 /// A one-based line and column, counting columns in characters.
 struct Position {
 	line: usize,

@@ -1,12 +1,13 @@
 //! Finds the files shaders include, as Godot does: `res://` paths from the project root, other paths from the
 //! including file's directory.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
 use gdshine_linter::IncludeResolver;
+use rustc_hash::FxHashMap as HashMap;
 
 /// The file that marks a Godot project's root directory.
 const PROJECT_FILE: &str = "project.godot";
@@ -47,6 +48,15 @@ pub struct CachedIncludes {
 }
 
 impl CachedIncludes {
+	/// Records a file that was already read from disk so shaders including it by its canonical path avoid a second
+	/// `canonicalize` and read.
+	pub fn seed(&self, canonical_path: &Path, text: &str) {
+		let mut cache = self.include_by_path.write().unwrap_or_else(PoisonError::into_inner);
+		cache
+			.entry(canonical_path.to_path_buf())
+			.or_insert_with(|| Some((canonical_path.to_string_lossy().into_owned(), text.to_owned())));
+	}
+
 	fn project_root(&self, directory: &Path) -> Option<PathBuf> {
 		let maybe_known = self
 			.project_root_by_directory
@@ -93,6 +103,49 @@ impl IncludeResolver for CachedIncludes {
 			.insert(path, maybe_include.clone());
 
 		maybe_include
+	}
+}
+
+/// Wraps an [`IncludeResolver`] to record every canonical include path resolved for one shader, and whether any
+/// include could not be found.
+pub struct RecordingIncludes<'a, R: IncludeResolver + ?Sized> {
+	inner: &'a R,
+	resolved: RefCell<Vec<PathBuf>>,
+	has_missing: Cell<bool>,
+}
+
+impl<'a, R: IncludeResolver + ?Sized> RecordingIncludes<'a, R> {
+	pub fn new(inner: &'a R) -> Self {
+		Self {
+			inner,
+			resolved: RefCell::new(Vec::new()),
+			has_missing: Cell::new(false),
+		}
+	}
+
+	/// Returns the deduplicated canonical paths of every resolved include, or `None` if any include failed to resolve.
+	pub fn into_dependencies(self) -> Option<Vec<PathBuf>> {
+		if self.has_missing.get() {
+			return None;
+		}
+		Some(self.resolved.into_inner())
+	}
+}
+
+impl<R: IncludeResolver + ?Sized> IncludeResolver for RecordingIncludes<'_, R> {
+	fn resolve(&self, from_file: &str, include: &str) -> Option<(String, String)> {
+		let maybe_resolved = self.inner.resolve(from_file, include);
+		match &maybe_resolved {
+			Some((canonical_name, _)) => {
+				let path = PathBuf::from(canonical_name);
+				let mut resolved = self.resolved.borrow_mut();
+				if !resolved.contains(&path) {
+					resolved.push(path);
+				}
+			}
+			None => self.has_missing.set(true),
+		}
+		maybe_resolved
 	}
 }
 

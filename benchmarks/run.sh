@@ -16,14 +16,19 @@ repository_root="$(cd "$(dirname "$0")/.." && pwd)"
 cargo build --release --quiet --manifest-path "$repository_root/Cargo.toml"
 gdshine="$repository_root/target/release/gdshine"
 
+cache_dir="$(mktemp -d)"
+export GDSHINE_CACHE_DIR="$cache_dir"
+
 directories=("$@")
 if [ ${#directories[@]} -eq 0 ]; then
 	generated="$(mktemp -d)"
-	trap 'rm -rf "$generated"' EXIT
+	trap 'rm -rf "$generated" "$cache_dir"' EXIT
 	for copy in $(seq 1 "${COPIES:-100}"); do
 		cp -R "$repository_root/benchmarks/shaders" "$generated/copy_$copy"
 	done
 	directories=("$generated")
+else
+	trap 'rm -rf "$cache_dir"' EXIT
 fi
 
 peak_memory_in_kb() {
@@ -41,9 +46,11 @@ for directory in "${directories[@]}"; do
 	line_count="$(find "$directory" -type f \( -name '*.gdshader' -o -name '*.gdshaderinc' \) -exec cat {} + | wc -l | tr -d ' ')"
 	echo
 	echo "$directory: $file_count files, $line_count lines"
-	echo "Peak memory: check $(peak_memory_in_kb "$gdshine" check "$directory") KB, format --check $(peak_memory_in_kb "$gdshine" format --check "$directory") KB"
+	echo "Peak memory (cold): check $(peak_memory_in_kb "$gdshine" check --no-cache "$directory") KB, format --check $(peak_memory_in_kb "$gdshine" format --check --no-cache "$directory") KB"
 
 	hyperfine --warmup 3 --ignore-failure --style basic \
-		--command-name check "$gdshine check '$directory'" \
-		--command-name "format --check" "$gdshine format --check '$directory'"
+		--command-name "check (cold)" "$gdshine check --no-cache '$directory'" \
+		--command-name "check (cached)" "$gdshine check '$directory'" \
+		--command-name "format --check (cold)" "$gdshine format --check --no-cache '$directory'" \
+		--command-name "format --check (cached)" "$gdshine format --check '$directory'"
 done

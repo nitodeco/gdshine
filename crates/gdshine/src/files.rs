@@ -10,6 +10,7 @@ const MAX_INLINE_FILE_COUNT: usize = 2;
 /// The configuration and where to find the shader files to work on.
 pub struct Workspace {
 	pub config: Config,
+	cache_key: PathBuf,
 	roots: Vec<Root>,
 }
 
@@ -49,6 +50,7 @@ pub fn discover(paths: &[PathBuf]) -> Result<Workspace, String> {
 		}
 	});
 	let config = config::load(&config_directory).map_err(|error| error.to_string())?;
+	let cache_key = canonical_or_given(&config_directory);
 
 	let root_paths = if paths.is_empty() {
 		vec![PathBuf::from(".")]
@@ -68,7 +70,11 @@ pub fn discover(paths: &[PathBuf]) -> Result<Workspace, String> {
 		})
 		.collect::<Result<Vec<Root>, String>>()?;
 
-	Ok(Workspace { config, roots })
+	Ok(Workspace {
+		config,
+		cache_key,
+		roots,
+	})
 }
 
 fn canonical_or_given(path: &Path) -> PathBuf {
@@ -76,6 +82,11 @@ fn canonical_or_given(path: &Path) -> PathBuf {
 }
 
 impl Workspace {
+	/// A stable canonical directory identifying this workspace for the result cache.
+	pub fn cache_key(&self) -> &Path {
+		&self.cache_key
+	}
+
 	/// Runs `work` on every shader file, in parallel and as the files are found. Explicitly named files are used
 	/// whatever their extension; directories are searched for files with the configured extensions, skipping hidden
 	/// and ignored files. A file reached through several paths is worked on once.
@@ -99,6 +110,54 @@ impl Workspace {
 		};
 
 		let mut results = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+		results.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+
+		Outcomes { results, errors }
+	}
+
+	/// Like [`Self::map_files`], but tries `try_cached` inline during discovery before dispatching misses to worker
+	/// threads. Avoids starting the thread pool at all when few or no files miss the cache.
+	pub fn map_files_cached<T: Send>(
+		&self,
+		try_cached: impl Fn(&ShaderFile) -> Option<T>,
+		work: impl Fn(&ShaderFile) -> T + Sync,
+	) -> Outcomes<T> {
+		let mut results = Vec::new();
+		let mut misses = Vec::new();
+		let errors = self.find_files(|file| {
+			if let Some(hit) = try_cached(&file) {
+				results.push((file.path, hit));
+			} else {
+				misses.push(file);
+			}
+		});
+
+		if misses.len() <= MAX_INLINE_FILE_COUNT {
+			for file in misses {
+				let result = work(&file);
+				results.push((file.path, result));
+			}
+		} else {
+			let miss_results = Mutex::new(Vec::with_capacity(misses.len()));
+			let run = &|file: ShaderFile| {
+				let result = work(&file);
+				miss_results
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.push((file.path, result));
+			};
+			rayon::scope(|scope| {
+				for file in misses {
+					scope.spawn(move |_| run(file));
+				}
+			});
+			results.extend(
+				miss_results
+					.into_inner()
+					.unwrap_or_else(std::sync::PoisonError::into_inner),
+			);
+		}
+
 		results.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
 
 		Outcomes { results, errors }

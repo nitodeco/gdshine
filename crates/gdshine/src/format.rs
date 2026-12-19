@@ -6,12 +6,13 @@ use std::process::ExitCode;
 
 use clap::Args;
 use gdshine_formatter::FormatError;
-use gdshine_linter::Source;
+use gdshine_linter::{IncludeResolver, Source};
 use gdshine_syntax::SyntaxError;
 
+use crate::cache::{Cache, CacheKind, CacheUpdate, FileStamp, FormatEntry, read_to_string_with_stamp};
 use crate::diagnostics::{Problem, plural, render_problems};
 use crate::files::{self, Outcomes, ShaderFile};
-use crate::includes::{CachedIncludes, is_include};
+use crate::includes::{CachedIncludes, RecordingIncludes, is_include};
 use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE};
 
 #[derive(Args)]
@@ -23,6 +24,10 @@ pub struct FormatArgs {
 	/// Don't write anything; list the files that would change and fail if there are any.
 	#[arg(long)]
 	check: bool,
+
+	/// Do not read or write the result cache.
+	#[arg(long)]
+	no_cache: bool,
 }
 
 enum FormatOutcome {
@@ -33,6 +38,11 @@ enum FormatOutcome {
 	Failed(String),
 	/// The file could not be read or written.
 	Unreachable(String),
+}
+
+struct FormatResult {
+	outcome: FormatOutcome,
+	maybe_cache_update: Option<CacheUpdate<FormatEntry>>,
 }
 
 pub fn run(arguments: &FormatArgs) -> ExitCode {
@@ -48,19 +58,44 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 		}
 	};
 
+	let mut cache = if arguments.no_cache {
+		Cache::disabled()
+	} else {
+		Cache::load(workspace.cache_key(), CacheKind::Format)
+	};
+	let use_cache = cache.is_enabled();
 	let includes = CachedIncludes::default();
 	let Outcomes {
-		results: outcomes,
+		results: mut outcomes,
 		errors,
-	} = workspace.map_files(|file| format_file(file, arguments.check, &includes));
+	} = if cache.is_empty() {
+		workspace.map_files(|file| format_file(file, arguments.check, use_cache, &includes))
+	} else {
+		workspace.map_files_cached(
+			|file| try_cached_format(&cache, file, arguments.check),
+			|file| format_file(file, arguments.check, use_cache, &includes),
+		)
+	};
 
+	if cache.is_enabled() {
+		let updates: Vec<CacheUpdate<FormatEntry>> = outcomes
+			.iter_mut()
+			.filter_map(|(_, result)| result.maybe_cache_update.take())
+			.collect();
+		cache.save(updates);
+	}
+
+	summarize_and_exit(&outcomes, &errors, arguments.check)
+}
+
+fn summarize_and_exit(outcomes: &[(PathBuf, FormatResult)], errors: &[String], is_check_only: bool) -> ExitCode {
 	let mut output = String::new();
 	let mut changed_count = 0_usize;
 	let mut skipped_count = 0_usize;
 	let mut failed_count = 0_usize;
 	let mut has_unreachable_files = false;
-	for (path, outcome) in &outcomes {
-		match outcome {
+	for (path, result) in outcomes {
+		match &result.outcome {
 			FormatOutcome::Unchanged => {}
 			FormatOutcome::Skipped => {
 				skipped_count += 1;
@@ -72,7 +107,7 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 			}
 			FormatOutcome::Changed => {
 				changed_count += 1;
-				if arguments.check {
+				if is_check_only {
 					let _ = writeln!(output, "Would reformat {}", path.display());
 				}
 			}
@@ -90,7 +125,7 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 
 	let file_count = outcomes.len();
 	let unchanged_count = file_count - changed_count - skipped_count - failed_count;
-	let changed_summary = if arguments.check {
+	let changed_summary = if is_check_only {
 		format!(
 			"{changed_count} {} would be reformatted",
 			plural(changed_count, "file", "files")
@@ -112,11 +147,11 @@ pub fn run(arguments: &FormatArgs) -> ExitCode {
 		"{output}{changed_summary}, {unchanged_count} already formatted{skipped_summary}{failed_summary}."
 	);
 
-	for error in &errors {
+	for error in errors {
 		anstream::eprintln!("error: {error}");
 	}
 
-	let has_failed = failed_count > 0 || (arguments.check && changed_count > 0);
+	let has_failed = failed_count > 0 || (is_check_only && changed_count > 0);
 	if has_unreachable_files || !errors.is_empty() {
 		ExitCode::from(EXIT_CODE_ERROR)
 	} else if has_failed {
@@ -166,7 +201,7 @@ fn format_stdin(is_check_only: bool) -> ExitCode {
 
 /// What stops a shader that doesn't parse as written from compiling, if anything does: macros and conditionals can
 /// make it whole.
-fn compile_errors(file: &ShaderFile, source: &str, includes: &CachedIncludes) -> Vec<SyntaxError> {
+fn compile_errors(file: &ShaderFile, source: &str, includes: &dyn IncludeResolver) -> Vec<SyntaxError> {
 	gdshine_linter::check(&Source {
 		name: &file.canonical_path.to_string_lossy(),
 		text: source,
@@ -176,40 +211,168 @@ fn compile_errors(file: &ShaderFile, source: &str, includes: &CachedIncludes) ->
 	.syntax_errors
 }
 
-fn format_file(file: &ShaderFile, is_check_only: bool, includes: &CachedIncludes) -> FormatOutcome {
+fn try_cached_format(cache: &Cache<FormatEntry>, file: &ShaderFile, is_check_only: bool) -> Option<FormatResult> {
+	let entry = cache.get(&file.path, &file.canonical_path)?;
+	let outcome = match entry {
+		FormatEntry::Unchanged => FormatOutcome::Unchanged,
+		FormatEntry::Skipped => FormatOutcome::Skipped,
+		FormatEntry::Changed if is_check_only => FormatOutcome::Changed,
+		FormatEntry::Failed { display_path, message } if *display_path == file.path.display().to_string() => {
+			FormatOutcome::Failed(message.clone())
+		}
+		FormatEntry::Changed | FormatEntry::Failed { .. } => return None,
+	};
+	Some(FormatResult {
+		outcome,
+		maybe_cache_update: None,
+	})
+}
+
+fn cache_remove(use_cache: bool, file: &ShaderFile) -> Option<CacheUpdate<FormatEntry>> {
+	use_cache
+		.then(|| file.canonical_path.to_str().map(str::to_owned))
+		.flatten()
+		.map(|canonical_path| CacheUpdate::Remove { canonical_path })
+}
+
+fn cache_put(
+	use_cache: bool,
+	file: &ShaderFile,
+	maybe_stamp: Option<FileStamp>,
+	dependencies: Vec<PathBuf>,
+	value: FormatEntry,
+) -> Option<CacheUpdate<FormatEntry>> {
+	if !use_cache {
+		return None;
+	}
+	let canonical_path = file.canonical_path.to_str()?.to_owned();
+	Some(match maybe_stamp {
+		Some(stamp) => CacheUpdate::Put {
+			canonical_path,
+			stamp,
+			dependencies,
+			value,
+		},
+		None => CacheUpdate::Remove { canonical_path },
+	})
+}
+
+fn format_file(file: &ShaderFile, is_check_only: bool, use_cache: bool, includes: &CachedIncludes) -> FormatResult {
 	let path = file.path.as_path();
-	let source = match fs::read_to_string(path) {
-		Ok(source) => source,
-		Err(error) => {
-			return FormatOutcome::Unreachable(format!("error: could not read {}: {error}\n\n", path.display()));
+	let (source, maybe_stamp) = if use_cache {
+		match read_to_string_with_stamp(path) {
+			Ok(read) => read,
+			Err(error) => {
+				return FormatResult {
+					outcome: FormatOutcome::Unreachable(format!(
+						"error: could not read {}: {error}\n\n",
+						path.display()
+					)),
+					maybe_cache_update: cache_remove(use_cache, file),
+				};
+			}
+		}
+	} else {
+		match fs::read_to_string(path) {
+			Ok(source) => (source, None),
+			Err(error) => {
+				return FormatResult {
+					outcome: FormatOutcome::Unreachable(format!(
+						"error: could not read {}: {error}\n\n",
+						path.display()
+					)),
+					maybe_cache_update: None,
+				};
+			}
 		}
 	};
 
 	match gdshine_formatter::format(&source) {
-		Ok(formatted) if formatted == source => FormatOutcome::Unchanged,
+		Ok(formatted) if formatted == source => FormatResult {
+			outcome: FormatOutcome::Unchanged,
+			maybe_cache_update: cache_put(use_cache, file, maybe_stamp, Vec::new(), FormatEntry::Unchanged),
+		},
 		Ok(formatted) => {
 			if is_check_only {
-				return FormatOutcome::Changed;
+				return FormatResult {
+					outcome: FormatOutcome::Changed,
+					maybe_cache_update: cache_put(use_cache, file, maybe_stamp, Vec::new(), FormatEntry::Changed),
+				};
 			}
 
 			match fs::write(path, formatted) {
-				Ok(()) => FormatOutcome::Changed,
-				Err(error) => {
-					FormatOutcome::Unreachable(format!("error: could not write {}: {error}\n\n", path.display()))
-				}
+				Ok(()) => FormatResult {
+					outcome: FormatOutcome::Changed,
+					maybe_cache_update: cache_put(
+						use_cache,
+						file,
+						FileStamp::from_path(path),
+						Vec::new(),
+						FormatEntry::Unchanged,
+					),
+				},
+				Err(error) => FormatResult {
+					outcome: FormatOutcome::Unreachable(format!(
+						"error: could not write {}: {error}\n\n",
+						path.display()
+					)),
+					maybe_cache_update: cache_remove(use_cache, file),
+				},
 			}
 		}
-		Err(FormatError::Syntax(_)) => {
-			let errors = compile_errors(file, &source, includes);
-			if errors.is_empty() {
-				FormatOutcome::Skipped
-			} else {
-				FormatOutcome::Failed(render_problems(path, &source, errors.iter().map(Problem::from)))
-			}
-		}
-		Err(FormatError::ChangedMeaning) => FormatOutcome::Failed(format!(
-			"error: formatting {} would change its meaning, so it was left alone. This is a bug in gdshine.\n\n",
-			path.display()
-		)),
+		Err(FormatError::Syntax(_)) => format_syntax_error(file, &source, maybe_stamp, use_cache, includes),
+		Err(FormatError::ChangedMeaning) => FormatResult {
+			outcome: FormatOutcome::Failed(format!(
+				"error: formatting {} would change its meaning, so it was left alone. This is a bug in gdshine.\n\n",
+				path.display()
+			)),
+			maybe_cache_update: cache_remove(use_cache, file),
+		},
+	}
+}
+
+fn format_syntax_error(
+	file: &ShaderFile,
+	source: &str,
+	maybe_stamp: Option<FileStamp>,
+	use_cache: bool,
+	includes: &CachedIncludes,
+) -> FormatResult {
+	let (errors, maybe_dependencies) = if use_cache {
+		let recording = RecordingIncludes::new(includes);
+		let errors = compile_errors(file, source, &recording);
+		(errors, recording.into_dependencies())
+	} else {
+		(compile_errors(file, source, includes), None)
+	};
+
+	if errors.is_empty() {
+		let maybe_cache_update = match maybe_dependencies {
+			Some(dependencies) => cache_put(use_cache, file, maybe_stamp, dependencies, FormatEntry::Skipped),
+			None => cache_remove(use_cache, file),
+		};
+		return FormatResult {
+			outcome: FormatOutcome::Skipped,
+			maybe_cache_update,
+		};
+	}
+
+	let message = render_problems(&file.path, source, errors.iter().map(Problem::from));
+	let maybe_cache_update = match maybe_dependencies {
+		Some(dependencies) => cache_put(
+			use_cache,
+			file,
+			maybe_stamp,
+			dependencies,
+			FormatEntry::Failed {
+				display_path: file.path.display().to_string(),
+				message: message.clone(),
+			},
+		),
+		None => cache_remove(use_cache, file),
+	};
+	FormatResult {
+		outcome: FormatOutcome::Failed(message),
+		maybe_cache_update,
 	}
 }

@@ -242,6 +242,7 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "rayon",
+ "rustc-hash",
  "serde",
  "serde_json",
  "toml",

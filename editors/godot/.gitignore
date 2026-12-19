@@ -1,0 +1,3 @@
+.godot/
+addons/gdshine/bin/*
+!addons/gdshine/bin/.gdignore

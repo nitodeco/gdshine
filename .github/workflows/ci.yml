@@ -74,3 +74,36 @@ jobs:
 
       - name: Test in VS Code
         run: xvfb-run -a pnpm test
+
+  godot:
+    name: Godot add-on
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.8-stable
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build gdshine
+        run: |
+          cargo build --locked
+          mkdir -p editors/godot/addons/gdshine/bin/linux-x86_64
+          cp target/debug/gdshine editors/godot/addons/gdshine/bin/linux-x86_64/
+
+      - name: Install Godot
+        run: |
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip
+          mv "Godot_v${GODOT_VERSION}_linux.x86_64" godot
+
+      - name: Load the plugin in the editor
+        run: |
+          ./godot --headless --path editors/godot --editor --quit-after 300 2>&1 | tee editor.log
+          ! grep -E "SCRIPT ERROR|Parse Error|Failed to load" editor.log
+
+      - name: Test
+        run: ./godot --headless --path editors/godot --script test/test_gdshine.gd

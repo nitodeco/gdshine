@@ -1,0 +1,11 @@
+; A project for developing and testing the gdshine add-on.
+
+config_version=5
+
+[application]
+
+config/name="gdshine add-on"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gdshine/plugin.cfg")

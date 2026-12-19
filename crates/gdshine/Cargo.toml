@@ -11,6 +11,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gdshine_formatter.workspace = true
 annotate-snippets.workspace = true
 anstream.workspace = true
 clap.workspace = true

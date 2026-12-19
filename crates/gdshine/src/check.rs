@@ -1,17 +1,13 @@
-use std::fmt::Write;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use clap::Args;
 use gdshine_syntax::SyntaxError;
 use rayon::prelude::*;
 
-use crate::config::{self, Config};
-
-const EXIT_CODE_FAILURE: u8 = 1;
-const EXIT_CODE_ERROR: u8 = 2;
+use crate::diagnostics::{plural, render_syntax_errors};
+use crate::{EXIT_CODE_ERROR, EXIT_CODE_FAILURE, files};
 
 #[derive(Args)]
 pub struct CheckArgs {
@@ -19,131 +15,53 @@ pub struct CheckArgs {
 	paths: Vec<PathBuf>,
 }
 
-enum FileOutcome {
+enum CheckOutcome {
 	Checked { source: String, errors: Vec<SyntaxError> },
 	Unreadable(std::io::Error),
 }
 
-struct FileReport {
-	path: PathBuf,
-	outcome: FileOutcome,
-}
-
 pub fn run(arguments: &CheckArgs) -> ExitCode {
-	let config = match std::env::current_dir()
-		.map_err(|error| error.to_string())
-		.and_then(|directory| config::load(&directory).map_err(|error| error.to_string()))
-	{
-		Ok(config) => config,
+	let shader_files = match files::discover(&arguments.paths) {
+		Ok(shader_files) => shader_files,
 		Err(message) => {
 			anstream::eprintln!("error: {message}");
 			return ExitCode::from(EXIT_CODE_ERROR);
 		}
 	};
 
-	let roots = if arguments.paths.is_empty() {
-		vec![PathBuf::from(".")]
-	} else {
-		arguments.paths.clone()
-	};
-
-	let files = match discover_files(&roots, &config) {
-		Ok(files) => files,
-		Err(message) => {
-			anstream::eprintln!("error: {message}");
-			return ExitCode::from(EXIT_CODE_ERROR);
-		}
-	};
-
-	let reports: Vec<FileReport> = files
+	let outcomes: Vec<(PathBuf, CheckOutcome)> = shader_files
 		.into_par_iter()
 		.map(|path| {
 			let outcome = match fs::read_to_string(&path) {
 				Ok(source) => {
 					let errors = gdshine_syntax::parse(&source).errors().to_vec();
-					FileOutcome::Checked { source, errors }
+					CheckOutcome::Checked { source, errors }
 				}
-				Err(error) => FileOutcome::Unreadable(error),
+				Err(error) => CheckOutcome::Unreadable(error),
 			};
-
-			FileReport { path, outcome }
+			(path, outcome)
 		})
 		.collect();
 
-	print_reports(&reports)
-}
-
-fn discover_files(roots: &[PathBuf], config: &Config) -> Result<Vec<PathBuf>, String> {
-	let mut files = Vec::new();
-
-	for root in roots {
-		if root.is_file() {
-			files.push(root.clone());
-			continue;
-		}
-
-		if !root.is_dir() {
-			return Err(format!("{} does not exist", root.display()));
-		}
-
-		for entry in ignore::WalkBuilder::new(root).build() {
-			let entry = entry.map_err(|error| error.to_string())?;
-			let is_shader = entry.file_type().is_some_and(|file_type| file_type.is_file())
-				&& has_shader_extension(entry.path(), config);
-			if is_shader {
-				files.push(entry.into_path());
-			}
-		}
-	}
-
-	files.sort();
-	files.dedup();
-
-	Ok(files)
-}
-
-fn has_shader_extension(path: &Path, config: &Config) -> bool {
-	path.extension()
-		.and_then(|extension| extension.to_str())
-		.is_some_and(|extension| config.extensions.iter().any(|candidate| candidate == extension))
-}
-
-fn print_reports(reports: &[FileReport]) -> ExitCode {
-	let renderer = Renderer::styled();
 	let mut error_count = 0_usize;
 	let mut failing_file_count = 0_usize;
-
-	for report in reports {
-		let display_path = report.path.display().to_string();
-		match &report.outcome {
-			FileOutcome::Checked { source, errors } => {
-				if errors.is_empty() {
-					continue;
-				}
-
+	for (path, outcome) in &outcomes {
+		match outcome {
+			CheckOutcome::Checked { errors, .. } if errors.is_empty() => {}
+			CheckOutcome::Checked { source, errors } => {
 				failing_file_count += 1;
 				error_count += errors.len();
-				let diagnostics_output = errors.iter().fold(String::new(), |mut output, syntax_error| {
-					let span = usize::from(syntax_error.range.start())..usize::from(syntax_error.range.end());
-					let message = [Level::ERROR.primary_title(&syntax_error.message).element(
-						Snippet::source(source.as_str())
-							.path(display_path.as_str())
-							.annotation(AnnotationKind::Primary.span(span)),
-					)];
-					let _ = writeln!(output, "{}\n", renderer.render(&message));
-					output
-				});
-				anstream::print!("{diagnostics_output}");
+				anstream::print!("{}", render_syntax_errors(path, source, errors));
 			}
-			FileOutcome::Unreadable(error) => {
+			CheckOutcome::Unreadable(error) => {
 				failing_file_count += 1;
 				error_count += 1;
-				anstream::println!("error: could not read {display_path}: {error}\n");
+				anstream::println!("error: could not read {}: {error}\n", path.display());
 			}
 		}
 	}
 
-	let file_count = reports.len();
+	let file_count = outcomes.len();
 	if error_count == 0 {
 		anstream::println!(
 			"Checked {file_count} {}, no errors.",
@@ -159,8 +77,4 @@ fn print_reports(reports: &[FileReport]) -> ExitCode {
 	);
 
 	ExitCode::from(EXIT_CODE_FAILURE)
-}
-
-fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
-	if count == 1 { singular } else { plural }
 }

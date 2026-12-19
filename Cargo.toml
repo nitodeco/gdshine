@@ -1,0 +1,20 @@
+[package]
+name = "gdshine"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+description = "A fast linter and formatter for Godot's shading language"
+license = "MIT"
+repository = "https://github.com/nitodeco/gdshine"
+readme = "README.md"
+keywords = ["godot", "shader", "linter", "formatter"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+clap = { version = "=4.6.10", features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

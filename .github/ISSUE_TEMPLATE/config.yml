@@ -1,0 +1,10 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: Godot shading language reference
+    url: https://docs.godotengine.org/en/stable/tutorials/shaders/shader_reference/shading_language.html
+    about: For questions about the shading language itself, see Godot's documentation.
+
+  - name: Godot community channels
+    url: https://godotengine.org/community
+    about: Please ask for help with writing shaders on one of Godot's community channels, not here.

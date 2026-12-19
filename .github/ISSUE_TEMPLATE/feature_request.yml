@@ -1,0 +1,33 @@
+name: Feature request
+description: Propose a new lint rule, formatting option or other improvement
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        - Write a descriptive issue title above.
+        - **Open *one* issue for *one* feature.**
+        - Search [open](https://github.com/nitodeco/gdshine/issues) and [closed](https://github.com/nitodeco/gdshine/issues?q=is%3Aissue+is%3Aclosed) issues to ensure it has not already been proposed.
+
+  - type: textarea
+    attributes:
+      label: Describe the problem or limitation you are having
+      description: What problem do you run into when writing Godot shaders today? Features should solve a common use case.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Describe the feature or improvement you'd like
+      description: How should gdshine solve the problem? For a formatting option, describe the output you expect.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Example shader code
+      description: |
+        For a lint rule, show code it should flag and code it should leave alone. For formatting, show the input and the expected output.
+      render: glsl
+    validations:
+      required: false
